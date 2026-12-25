@@ -59,7 +59,7 @@ From the repository root on Linux, with Rust, Python, FFmpeg and curl installed:
 ```sh
 python -m venv ~/.cache/nnnoiseless-krisp/venv
 ~/.cache/nnnoiseless-krisp/venv/bin/pip install -r benchmarks/requirements-krisp.txt
-CARGO_BUILD_JOBS=2 nice -n 10 cargo build --release --locked --features fastenhancer --example platform_probe
+CARGO_BUILD_JOBS=2 nice -n 10 cargo build --release --locked --manifest-path benchmarks/probes/Cargo.toml --bin platform_probe
 nice -n 10 env OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 \
   ~/.cache/nnnoiseless-krisp/venv/bin/python benchmarks/krisp.py \
   --model nano --report ~/.cache/nnnoiseless-krisp/nano-pilot.json

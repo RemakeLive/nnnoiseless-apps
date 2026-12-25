@@ -68,20 +68,21 @@ The synchronized Tesla T4 fp32 file benchmark (without file I/O or model load) t
 The [candidate parity report](../../nnnoiseless-training/training/results/vi/val-candidates.jsonl) compares 170,000 validation frames per model, with maximum absolute output error 0.00010914 (limit 0.001). The four candidates reconstructed their exact i8 bytes. The existing CLI presets are unchanged; pass a local candidate explicitly:
 
 ```bash
-target/release/nnnoiseless --model training/candidate-vi512.rnn noisy.wav enhanced.wav
-target/release/nnnoiseless --model training/candidate-control256.rnn noisy.wav control.wav
-target/release/nnnoiseless --preset best noisy.wav reference.wav
+../nnnoiseless/target/release/nnnoiseless --model training/candidate-vi512.rnn noisy.wav enhanced.wav
+../nnnoiseless/target/release/nnnoiseless --model training/candidate-control256.rnn noisy.wav control.wav
+../nnnoiseless/target/release/nnnoiseless --preset best noisy.wav reference.wav
 ```
 
 ## Reproduce
 
-Run from the repository root. The original setup used Rust 1.100.0, NumPy 2.2.6, SciPy 1.15.3, soundfile 0.14.0, and PyTorch 2.9.1+cu128 for RNNoise and 2.11.0+cu130 for the Inworld reference. Use `PYTHON_RN` to point to your RNNoise Python environment. The `check` mode rebuilds the four exact calibrated artifacts from included pre-calibration files in scratch, checks the frozen hashes, and regenerates the validation and test CSVs from their saved records. It does not rerun the external benchmark.
+Run from the `nnnoiseless-training` repo root (the sibling crate is at `../nnnoiseless`). The original setup used Rust 1.100.0, NumPy 2.2.6, SciPy 1.15.3, soundfile 0.14.0, and PyTorch 2.9.1+cu128 for RNNoise and 2.11.0+cu130 for the Inworld reference. Use `PYTHON_RN` to point to your RNNoise Python environment. The `check` mode rebuilds the four exact calibrated artifacts from included pre-calibration files in scratch, checks the frozen hashes, and regenerates the validation and test CSVs from their saved records. It does not rerun the external benchmark.
 
 ```bash
 export PYTHON_RN="$(command -v python3)"
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 PYTHONDONTWRITEBYTECODE=1
-cargo build --locked --release --bin nnnoiseless --example training_features --example vi_frame_cost
-cargo test --locked --release
+cargo build --locked --release --manifest-path ../nnnoiseless/Cargo.toml --bin nnnoiseless
+cargo build --locked --release --manifest-path bridge/Cargo.toml
+cargo test --locked --release --manifest-path ../nnnoiseless/Cargo.toml
 "$PYTHON_RN" -m unittest discover -s training
 bash training/vi_reproduce.sh check
 ```

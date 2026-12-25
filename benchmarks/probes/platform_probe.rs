@@ -8,11 +8,27 @@ use std::{
     time::Instant,
 };
 
+/// The probe binary lives at benchmarks/probes/target/<profile>/ but the
+/// Python launchers run it with cwd = apps repo root, so anchor the
+/// default at the executable location and fall back to the repo-root
+/// relative path.
+fn default_models_dir() -> PathBuf {
+    if let Ok(exe) = env::current_exe() {
+        for ancestor in exe.ancestors() {
+            let candidate = ancestor.join("web/public/models");
+            if candidate.is_dir() {
+                return candidate;
+            }
+        }
+    }
+    Path::new("web/public/models").to_path_buf()
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let name = env::args().nth(1).ok_or("expected a model name")?;
     let models: PathBuf = env::var_os("NNNOISELESS_MODELS_DIR")
         .map(PathBuf::from)
-        .unwrap_or_else(|| Path::new("../../web/public/models").to_path_buf());
+        .unwrap_or_else(default_models_dir);
     let mut student = if name == "RNNoise" {
         None
     } else {

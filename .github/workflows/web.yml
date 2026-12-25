@@ -31,7 +31,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.forge/store
-          key: forge-store-${{ runner.os }}-${{ hashFiles('../nnnoiseless/Cargo.lock', '.github/workflows/web.yml') }}
+          key: forge-store-${{ runner.os }}-${{ hashFiles('web/package-lock.json', '.github/workflows/web.yml') }}
           restore-keys: forge-store-${{ runner.os }}-
 
       - name: Install Forge

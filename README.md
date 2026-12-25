@@ -48,6 +48,7 @@ root (override with `NNNOISELESS_MODELS_DIR`).
 ## Licensing
 
 MIT (see `web/LICENSE` and `app/LICENSE`); retain the root `NOTICE` for
-credit. The `nnnoiseless` crate itself is BSD-3-Clause. FastEnhancer
+credit. The `nnnoiseless` crate itself is BSD-3-Clause (root `COPYING`
+here is the upstream crate text, also shipped in the engine tarball). FastEnhancer
 student ONNX models carry their upstream MIT terms (see
 `web/public/licenses/`).

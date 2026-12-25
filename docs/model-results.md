@@ -45,11 +45,14 @@ The [frozen manifest](../../nnnoiseless-training/training/results/variants/froze
 
 Run from the root in the environment described in the [training guide](../../nnnoiseless-training/docs/training.md). The first block rebuilds and validates the existing selected weights without retraining. Evaluation requires the original data and the final test should not be used to rescore candidate selection.
 
+Run from the `nnnoiseless-training` repo root (the sibling crate is at `../nnnoiseless`):
+
 ```bash
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
 sha256sum -c training/results/inputs.sha256
-cargo build --release --locked --bin nnnoiseless --example training_features
-cargo test --locked --all-targets
+cargo build --locked --release --manifest-path ../nnnoiseless/Cargo.toml --bin nnnoiseless
+cargo build --locked --release --manifest-path bridge/Cargo.toml
+cargo test --locked --all-targets --manifest-path ../nnnoiseless/Cargo.toml
 python -m unittest discover -v -s training
 out=$(mktemp -d)
 models=(training/candidate-balanced.rnn training/candidate.rnn training/variant-small.rnn training/variant-large.rnn)

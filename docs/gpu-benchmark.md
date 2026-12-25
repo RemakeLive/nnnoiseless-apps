@@ -61,7 +61,7 @@ export VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/nvidia_icd.json
 export XDG_RUNTIME_DIR="$PWD/gpu/target/xdg"
 mkdir -m 700 -p "$XDG_RUNTIME_DIR"
 export RAYON_NUM_THREADS=8
-cache="$PWD/training/cache/val.f32"
+cache="$PWD/../nnnoiseless-training/training/cache/val.f32"
 out=$(mktemp -d gpu/target/benchmark.XXXXXX)
 rustc -V
 lscpu
@@ -72,7 +72,7 @@ cargo build --manifest-path gpu/Cargo.toml --release --locked
 bin=gpu/target/release/rnnoise-gpu-bench
 for i in 1 2 3; do
     "$bin" ../nnnoiseless/src/weights.rnn "$cache" > "$out/base-$i.csv"
-    "$bin" training/variant-large.rnn "$cache" > "$out/large-$i.csv"
+    "$bin" ../nnnoiseless/src/presets/variant-large.rnn "$cache" > "$out/large-$i.csv"
 done
 python3 gpu/summary.py "$out"
 nvidia-smi
@@ -81,5 +81,5 @@ nvidia-smi
 | Input | Expected SHA-256 |
 |---|---|
 | `../nnnoiseless/src/weights.rnn` | `e6de5fbfadf7ec91d1b24d6a6ccfd0290cb4d8bf555c5eab3ce41506f67a58b1` |
-| `training/variant-large.rnn` | `40a0bb76ccff3187ac65b0245070ff301e8c247725e0d9e76d1072b3974cb92f` |
+| `../nnnoiseless/src/presets/variant-large.rnn` | `40a0bb76ccff3187ac65b0245070ff301e8c247725e0d9e76d1072b3974cb92f` |
 | `val.f32` | `e1c5acd1c8d757d8777d964f170a0abb67390474b5050d4f9be6e139d028922f` |
