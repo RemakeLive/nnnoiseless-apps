@@ -1,4 +1,4 @@
-use crate::Error;
+use crate::{Error, STREAM_RATE};
 use std::sync::Arc;
 
 /// Number of columns in an [`Overview`].
@@ -12,10 +12,32 @@ pub struct Audio {
 }
 
 impl Audio {
+    /// Bound both decoded and resampled audio before allocating either buffer.
+    /// Processing can hold several copies, including all channels for linked RNNoise.
+    pub fn validate_size(rate: u32, frames: usize, channels: usize) -> Result<(), Error> {
+        const MAX_SAMPLES: usize = 256 * 1024 * 1024 / size_of::<f32>();
+        if !(8_000..=384_000).contains(&rate) {
+            return Err(Error::Invalid(format!(
+                "Unsupported sample rate {rate} Hz (expected 8000–384000 Hz)"
+            )));
+        }
+        if frames == 0 || channels == 0 {
+            return Err(Error::Invalid("the audio is empty".into()));
+        }
+        let projected = (frames as u128 * STREAM_RATE as u128).div_ceil(rate as u128);
+        if projected.max(frames as u128) > (MAX_SAMPLES / channels) as u128 {
+            return Err(Error::Invalid(
+                "Audio exceeds 256 MiB when decoded or resampled to 48 kHz".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Every channel must have the same, non-zero length.
     pub fn new(rate: u32, channels: Vec<Vec<f32>>) -> Result<Self, Error> {
         let frames = channels.first().map_or(0, Vec::len);
-        if rate == 0 || frames == 0 || channels.iter().any(|c| c.len() != frames) {
+        Self::validate_size(rate, frames, channels.len())?;
+        if channels.iter().any(|c| c.len() != frames) {
             return Err(Error::Invalid("the audio is empty or malformed".into()));
         }
         Ok(Self {
@@ -149,6 +171,19 @@ mod tests {
         assert!(Audio::new(48_000, vec![vec![]]).is_err());
         assert!(Audio::new(0, vec![vec![0.0]]).is_err());
         assert!(Audio::new(48_000, vec![vec![0.0; 2], vec![0.0; 3]]).is_err());
+    }
+
+    #[test]
+    fn limits_rates_and_total_resampled_size_across_channels() {
+        for rate in [1, 7_999, 384_001, u32::MAX] {
+            assert!(Audio::new(rate, vec![vec![0.0]]).is_err());
+        }
+        for rate in [8_000, 384_000] {
+            assert!(Audio::new(rate, vec![vec![0.0]]).is_ok());
+        }
+        assert!(Audio::validate_size(8_000, 6_000_000, 1).is_ok());
+        assert!(Audio::validate_size(8_000, 6_000_000, 2).is_err());
+        assert!(Audio::validate_size(384_000, usize::MAX, 2).is_err());
     }
 
     #[test]

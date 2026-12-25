@@ -62,8 +62,8 @@ pub enum Event {
     /// Sends the output to the virtual microphone, or takes the input from the
     /// virtual speaker.
     ConnectCable(Cable, bool),
-    /// A fresh look at the cables.
-    Cables(Result<Cables, Error>),
+    /// Snapshot tagged by [`Session::begin_cable_query`].
+    Cables(u64, Result<Cables, Error>),
     /// Completion of the in-flight switch.
     CablesSwitched(Result<Cables, Error>),
     Job(JobId, JobEvent),
@@ -101,7 +101,7 @@ pub enum Effect {
     /// Send to the [`Job::control`] of the current job.
     Control(LiveControl),
     /// Ask the [`CableHost`](crate::CableHost), off the UI thread, and answer with
-    /// [`Event::Cables`]. This can happen during a job.
+    /// [`Event::CablesSwitched`]. This can happen during a job.
     SwitchCable(Cable, bool),
 }
 
@@ -148,6 +148,7 @@ pub struct Session {
     take_from_speaker: bool,
     /// Whether a cable is being created or removed.
     switching: bool,
+    cable_generation: u64,
     cable_error: Option<String>,
     busy: Option<Busy>,
     notice: Option<String>,
@@ -191,6 +192,7 @@ impl Session {
             send_to_microphone: false,
             take_from_speaker: false,
             switching: false,
+            cable_generation: 0,
             cable_error: None,
             busy: None,
             notice: None,
@@ -255,6 +257,13 @@ impl Session {
 
     pub fn cables(&self) -> &Cables {
         &self.cables
+    }
+
+    /// Only the newest status query may update the cables. A switch also
+    /// invalidates queries issued before it started or while it was running.
+    pub fn begin_cable_query(&mut self) -> u64 {
+        self.cable_generation += 1;
+        self.cable_generation
     }
 
     /// Why the last cable operation failed.
@@ -468,6 +477,7 @@ impl Session {
             }
             Event::Devices(Err(error)) => self.notice = Some(error.to_string()),
             Event::SwitchCable(cable, on) if self.can_switch(cable) => {
+                self.cable_generation += 1;
                 self.switching = true;
                 self.cable_error = None;
                 return Some(Effect::SwitchCable(cable, on));
@@ -477,10 +487,14 @@ impl Session {
                 Cable::Speaker => self.take_from_speaker(on),
             },
             Event::SwitchCable(..) | Event::ConnectCable(..) => {}
-            Event::Cables(_) if self.switching => {}
+            Event::Cables(generation, _)
+                if self.switching || generation != self.cable_generation => {}
             Event::CablesSwitched(_) if !self.switching => {}
-            Event::Cables(cables) | Event::CablesSwitched(cables) => {
-                self.switching = false;
+            Event::Cables(_, cables) | Event::CablesSwitched(cables) => {
+                if self.switching {
+                    self.cable_generation += 1;
+                    self.switching = false;
+                }
                 match cables {
                     Ok(cables) => {
                         self.cables = cables;

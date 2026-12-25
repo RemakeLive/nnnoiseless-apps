@@ -158,7 +158,8 @@ fn buttons_send_their_events_only_when_available() {
 fn the_cable_dialog_covers_the_screen_and_switches_cables() {
     let mut shell = shell();
     let _ = shell.update(Message::ShowCables(true));
-    shell.send(Event::Cables(Ok(cables(false, false))));
+    let generation = shell.session.begin_cable_query();
+    shell.send(Event::Cables(generation, Ok(cables(false, false))));
 
     // A click outside only closes the dialog, whatever is below.
     assert!(matches!(
@@ -243,29 +244,30 @@ fn renders_live() {
 fn renders_the_cable_dialog() {
     let mut shell = shell();
     let _ = shell.update(Message::ShowCables(true));
-    shell.send(Event::Cables(Ok(cables(true, false))));
+    let generation = shell.session.begin_cable_query();
+    shell.send(Event::Cables(generation, Ok(cables(true, false))));
     capture(&shell, "cables");
 }
 
 #[test]
 fn stale_cable_status_cannot_reverse_a_switch() {
     let mut shell = shell();
-    shell.send(Event::Cables(Ok(cables(false, false))));
+    let generation = shell.session.begin_cable_query();
+    shell.send(Event::Cables(generation, Ok(cables(false, false))));
     let _ = shell.update(Message::ShowCables(true));
-    let stale_generation = shell.cable_generation;
+    let before = shell.session.begin_cable_query();
     shell.send(Event::SwitchCable(Cable::Microphone, true));
-    let _ = shell.update(Message::CablesListed(
-        stale_generation,
-        Ok(cables(false, false)),
-    ));
+    let during = shell.session.begin_cable_query();
     assert!(!shell.session.can_start_live());
     let _ = shell.update(Message::CablesSwitched(Ok(cables(true, false))));
     assert!(shell.session.can_start_live());
-    let _ = shell.update(Message::CablesListed(
-        stale_generation,
-        Ok(cables(false, false)),
-    ));
-    assert!(shell.session.cables().microphone.is_some());
+    for generation in [before, during] {
+        let _ = shell.update(Message::Session(Event::Cables(
+            generation,
+            Ok(cables(false, false)),
+        )));
+        assert!(shell.session.cables().microphone.is_some());
+    }
 }
 
 #[test]

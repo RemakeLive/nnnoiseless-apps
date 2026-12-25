@@ -1,8 +1,8 @@
 //! The live chain: input gain, equalizer, model and output gain, one block at a time.
 
 use crate::{
-    Audio, DenoiseStream, Denoiser, Device, Equalizer, Error, Job, JobEvent, Param, Playback,
-    Ports, Settings, Track, STREAM_RATE,
+    ramp::Ramp, Audio, DenoiseStream, Denoiser, Device, Equalizer, Error, Job, JobEvent, Param,
+    Playback, Ports, Settings, Track, STREAM_RATE,
 };
 use std::{ops::ControlFlow, time::Instant};
 
@@ -52,22 +52,30 @@ pub struct LiveFrame {
     pub latency_ms: f32,
     /// Processing time as a fraction of real time.
     pub load: f32,
-    /// Whether microphone audio was lost because processing fell behind.
+    /// Whether capture or playback lost audio.
     pub dropped: bool,
 }
 
 struct Chain<'a> {
     denoiser: &'a dyn Denoiser,
     settings: Settings,
+    input_gain: Ramp,
+    output_gain: Ramp,
     eq: Equalizer,
     stream: Box<dyn DenoiseStream>,
     block: Vec<f32>,
+}
+
+fn gain(settings: &Settings, param: Param) -> f32 {
+    10f32.powf(settings.get(param) / 20.0)
 }
 
 impl<'a> Chain<'a> {
     fn new(denoiser: &'a dyn Denoiser, settings: Settings) -> Result<Self, Error> {
         Ok(Self {
             denoiser,
+            input_gain: Ramp::new(gain(&settings, Param::InputGain)),
+            output_gain: Ramp::new(gain(&settings, Param::OutputGain)),
             eq: Equalizer::new(&settings.eq, STREAM_RATE),
             stream: denoiser.open(&settings)?,
             settings,
@@ -75,14 +83,10 @@ impl<'a> Chain<'a> {
         })
     }
 
-    fn output_gain(&self) -> f32 {
-        10f32.powf(self.settings.get(Param::OutputGain) / 20.0)
-    }
-
     fn process(&mut self, input: &[f32], output: &mut Vec<f32>) -> Result<(), Error> {
-        let gain = 10f32.powf(self.settings.get(Param::InputGain) / 20.0);
         self.block.clear();
-        self.block.extend(input.iter().map(|s| s * gain));
+        self.block
+            .extend(input.iter().map(|s| s * self.input_gain.next()));
         self.eq.process(&mut self.block);
         let start = output.len();
         self.stream.process(&self.block, output)?;
@@ -97,10 +101,9 @@ impl<'a> Chain<'a> {
         Ok(())
     }
 
-    fn amplify(&self, samples: &mut [f32]) {
-        let gain = self.output_gain();
+    fn amplify(&mut self, samples: &mut [f32]) {
         for s in samples {
-            *s *= gain;
+            *s *= self.output_gain.next();
         }
     }
 
@@ -112,6 +115,10 @@ impl<'a> Chain<'a> {
             self.finish(output)?;
             self.stream = next;
         }
+        self.input_gain
+            .set(gain(&settings, Param::InputGain), STREAM_RATE);
+        self.output_gain
+            .set(gain(&settings, Param::OutputGain), STREAM_RATE);
         self.eq.update(&settings.eq);
         self.settings = settings;
         Ok(())
@@ -177,11 +184,15 @@ pub(crate) fn live(
         let start = recorder.output.len();
         dropped |= lost;
         // Moving a knob queues many settings. Only the newest matters.
+        play.reset_listen = false;
         let mut settings = None;
         while let Ok(control) = job.control.try_recv() {
             match control {
                 LiveControl::Settings(s) => settings = Some(*s),
-                LiveControl::Monitor(m) => monitor = m,
+                LiveControl::Monitor(m) => {
+                    play.reset_listen |= monitor != m;
+                    monitor = m;
+                }
                 LiveControl::Cable(c) => cable = c,
             }
         }

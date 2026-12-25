@@ -7,6 +7,7 @@ mod audio;
 mod eq;
 mod live;
 mod ports;
+mod ramp;
 mod session;
 mod settings;
 

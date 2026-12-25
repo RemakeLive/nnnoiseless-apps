@@ -40,11 +40,15 @@ pub(crate) fn resample(samples: &[f32], rate: u32) -> Vec<f32> {
     if rate == STREAM_RATE {
         return samples.to_vec();
     }
-    let mut out = Vec::new();
-    let mut resampler = Resampler::to_denoiser_rate(rate as f64, 1);
-    resampler.process(samples, &mut out);
-    resampler.flush(&mut out);
+    // Audio bounds the full 48 kHz projection. Leave room for rounding at
+    // flush and feed chunks so the resampler need not copy the entire file.
     let expected = (samples.len() as f64 * STREAM_RATE as f64 / rate as f64).round() as usize;
+    let mut out = Vec::with_capacity(expected + 8);
+    let mut resampler = Resampler::to_denoiser_rate(rate as f64, 1);
+    for chunk in samples.chunks(4096) {
+        resampler.process(chunk, &mut out);
+    }
+    resampler.flush(&mut out);
     out.resize(expected.max(1), 0.0);
     out
 }

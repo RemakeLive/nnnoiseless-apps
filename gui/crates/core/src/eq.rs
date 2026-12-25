@@ -1,5 +1,6 @@
 //! The equalizer that shapes the signal before the denoising model hears it.
 
+use crate::ramp::Ramp;
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 /// Largest boost or cut of one band.
@@ -172,35 +173,55 @@ pub struct Equalizer {
     rate: u32,
     sections: [Option<Coefficients>; BANDS + 1],
     memory: [[f64; 2]; BANDS + 1],
+    wet: [Ramp; BANDS + 1],
 }
 
 impl Equalizer {
     pub fn new(settings: &EqSettings, rate: u32) -> Self {
+        let sections = settings.sections(rate);
         Self {
             rate,
-            sections: settings.sections(rate),
+            sections,
+            wet: sections.map(|c| Ramp::new(if c.is_some() { 1.0 } else { 0.0 })),
             memory: Default::default(),
         }
     }
 
     pub fn update(&mut self, settings: &EqSettings) {
-        self.sections = settings.sections(self.rate);
-        for (section, memory) in self.sections.iter().zip(&mut self.memory) {
-            if section.is_none() {
-                *memory = [0.0; 2];
+        for (i, next) in settings.sections(self.rate).into_iter().enumerate() {
+            // Retain the delay elements across coefficient changes. On bypass
+            // keep filtering until the dry signal has fully faded in.
+            if next.is_some() {
+                self.sections[i] = next;
             }
+            self.wet[i].set(if next.is_some() { 1.0 } else { 0.0 }, self.rate);
         }
     }
 
     pub fn process(&mut self, samples: &mut [f32]) {
-        for (section, m) in self.sections.iter().zip(&mut self.memory) {
-            let Some(c) = section else { continue };
+        for (i, section) in self.sections.iter_mut().enumerate() {
+            let Some(c) = *section else { continue };
+            let m = &mut self.memory[i];
             for s in samples.iter_mut() {
+                let wet = self.wet[i].next();
+                if wet == 0.0 {
+                    *section = None;
+                    *m = [0.0; 2];
+                    break;
+                }
                 let x = *s as f64;
                 let y = c.b[0] * x + m[0];
                 m[0] = c.b[1] * x - c.a[0] * y + m[1];
                 m[1] = c.b[2] * x - c.a[1] * y;
-                *s = y as f32;
+                // Stop an inaudible decay before it produces subnormal samples.
+                if m[0].abs() < f32::MIN_POSITIVE as f64 && m[1].abs() < f32::MIN_POSITIVE as f64 {
+                    *m = [0.0; 2];
+                }
+                *s = if wet == 1.0 {
+                    y as f32
+                } else {
+                    (x + wet as f64 * (y - x)) as f32
+                };
             }
         }
     }
@@ -257,6 +278,43 @@ mod tests {
             Equalizer::new(&settings, RATE).process(&mut x);
             assert_eq!(x, input);
         }
+    }
+
+    #[test]
+    fn switching_a_band_fades_across_blocks_then_restores_exact_bypass() {
+        let mut settings = EqSettings::default();
+        let mut eq = Equalizer::new(&settings, RATE);
+        settings.set_fraction(5, 1.0);
+        eq.update(&settings);
+        let mut signal: Vec<_> = [0.1, -0.1].repeat(240);
+        eq.process(&mut signal[..80]);
+        eq.update(&settings);
+        eq.process(&mut signal[80..240]);
+        assert!((signal[0] - 0.1).abs() < 0.002);
+        assert!(signal[239].abs() > 0.39);
+        settings.enabled = false;
+        eq.update(&settings);
+        eq.process(&mut signal[240..]);
+        assert!((signal[239] + signal[240]).abs() < 0.002);
+        assert_eq!(signal[479], -0.1);
+        assert!(eq.sections[5].is_none());
+        assert_eq!(eq.memory[5], [0.0; 2]);
+    }
+
+    #[test]
+    fn impulse_followed_by_silence_clears_filter_memory() {
+        let mut settings = EqSettings {
+            low_cut: true,
+            ..Default::default()
+        };
+        settings.set_fraction(0, 1.0);
+        let mut eq = Equalizer::new(&settings, RATE);
+        eq.process(&mut [1.0]);
+        assert_ne!(eq.memory[0], [0.0; 2]);
+        let mut silence = vec![0.0; RATE as usize];
+        eq.process(&mut silence);
+        assert_eq!(eq.memory, [[0.0; 2]; BANDS + 1]);
+        assert_eq!(silence.last(), Some(&0.0));
     }
 
     #[test]

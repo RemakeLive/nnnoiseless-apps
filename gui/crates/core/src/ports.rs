@@ -147,6 +147,8 @@ impl Devices {
 /// What to play after a block.
 #[derive(Clone, Debug, Default)]
 pub struct Playback {
+    /// Discard previously buffered monitor audio before playing this block.
+    pub reset_listen: bool,
     /// For the listening device. Empty when nobody listens.
     pub listen: Vec<f32>,
     /// For the endpoint in `cable_to`.
@@ -155,8 +157,8 @@ pub struct Playback {
     pub cable_to: Option<Device>,
 }
 
-/// Called with new microphone samples, possibly none, and whether any were lost before
-/// them. The buffers of the second argument arrive empty.
+/// Called with new microphone samples, possibly none, and whether capture or playback
+/// lost audio since the last call. The buffers of the second argument arrive empty.
 pub type OnBlock<'a> =
     &'a mut dyn FnMut(&[f32], &mut Playback, bool) -> Result<ControlFlow<()>, Error>;
 
@@ -165,6 +167,8 @@ pub trait LiveHost: Send + Sync {
     fn devices(&self) -> Result<Devices, Error>;
 
     /// Captures until `on_block` breaks. It is called regularly even without new audio.
+    /// After a break the host may deliver one final block of buffered input
+    /// for the take, with playback ignored.
     /// Outputs are opened only once there is something to play on them.
     fn capture(&self, input: &Device, output: &Device, on_block: OnBlock<'_>) -> Result<(), Error>;
 }

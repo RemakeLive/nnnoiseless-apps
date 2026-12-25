@@ -1,6 +1,9 @@
 use gui_core::{Audio, AudioStore, Error};
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
-use std::path::Path;
+use std::{
+    io::{Read, Write},
+    path::Path,
+};
 
 /// Reads integer and 32-bit float WAV files, and writes 16-bit PCM.
 pub struct WavStore;
@@ -9,23 +12,62 @@ fn error(path: &Path, e: hound::Error) -> Error {
     Error::Io(format!("{}: {e}", path.display()))
 }
 
+/// WavReader::spec exposes valid bits only. Sample::read also gets the
+/// container size, so we can reject 24-in-32 before hound reads the low
+/// 24 bits of what may be left-aligned extensible PCM.
+struct PackedPcm(i32);
+
+impl hound::Sample for PackedPcm {
+    fn read<R: Read>(
+        reader: &mut R,
+        format: SampleFormat,
+        bytes: u16,
+        bits: u16,
+    ) -> hound::Result<Self> {
+        if bytes != bits / 8 {
+            return Err(hound::Error::FormatError(
+                "padded PCM (including 24-bit in 32-bit containers) is unsupported. Export a packed PCM WAV",
+            ));
+        }
+        i32::read(reader, format, bytes, bits).map(Self)
+    }
+
+    fn write<W: Write>(self, writer: &mut W, bits: u16) -> hound::Result<()> {
+        self.0.write(writer, bits)
+    }
+
+    fn write_padded<W: Write>(self, writer: &mut W, bits: u16, bytes: u16) -> hound::Result<()> {
+        self.0.write_padded(writer, bits, bytes)
+    }
+
+    fn as_i16(self) -> i16 {
+        self.0.as_i16()
+    }
+}
+
 impl AudioStore for WavStore {
     fn load(&self, path: &Path) -> Result<Audio, Error> {
         let fail = |e| error(path, e);
         let mut reader = WavReader::open(path).map_err(fail)?;
         let spec = reader.spec();
+        Audio::validate_size(
+            spec.sample_rate,
+            reader.duration() as usize,
+            spec.channels as usize,
+        )?;
         let samples: Vec<f32> = match spec.sample_format {
             SampleFormat::Float => reader.samples::<f32>().collect::<Result<_, _>>(),
             SampleFormat::Int => {
-                if !(1..=32).contains(&spec.bits_per_sample) {
-                    return Err(Error::Invalid(
-                        "unsupported integer WAV sample width".into(),
-                    ));
+                if !matches!(spec.bits_per_sample, 8 | 16 | 24 | 32) {
+                    return Err(Error::Invalid(format!(
+                        "Unsupported {}-bit integer WAV. Use 8, 16, 24 or 32-bit packed PCM",
+                        spec.bits_per_sample
+                    )));
                 }
                 let scale = (1u64 << (spec.bits_per_sample - 1)) as f32;
                 reader
-                    .samples::<i32>()
-                    .map(|s| s.map(|s| s as f32 / scale))
+                    .samples::<PackedPcm>()
+                    .map(|s| s.map(|PackedPcm(s)| s as f32 / scale))
                     .collect()
             }
         }
@@ -78,6 +120,58 @@ impl AudioStore for WavStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_extreme_wav_rates() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        let spec = WavSpec {
+            channels: 1,
+            sample_rate: 1,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        };
+        let mut writer = WavWriter::create(file.path(), spec).unwrap();
+        writer.write_sample(1i16).unwrap();
+        writer.finalize().unwrap();
+        let err = WavStore.load(file.path()).unwrap_err();
+        assert!(err.to_string().contains("sample rate"));
+    }
+
+    #[test]
+    fn extensible_pcm_requires_supported_valid_bits_and_packed_samples() {
+        use std::io::{Seek, SeekFrom};
+        for bytes_per_sample in [3, 4] {
+            let mut file = tempfile::NamedTempFile::new().unwrap();
+            let spec = WavSpec {
+                channels: 1,
+                sample_rate: 48_000,
+                bits_per_sample: 24,
+                sample_format: SampleFormat::Int,
+            };
+            let mut writer = WavWriter::new_with_spec_ex(
+                file.as_file_mut(),
+                hound::WavSpecEx {
+                    spec,
+                    bytes_per_sample,
+                },
+            )
+            .unwrap();
+            writer.write_sample(1i32 << 22).unwrap();
+            writer.finalize().unwrap();
+            let loaded = WavStore.load(file.path());
+            if bytes_per_sample == 3 {
+                assert_eq!(loaded.unwrap().channels()[0], [0.5]);
+            } else {
+                assert!(loaded.unwrap_err().to_string().contains("padded PCM"));
+            }
+
+            // wValidBitsPerSample in hound's WAVEFORMATEXTENSIBLE header.
+            file.seek(SeekFrom::Start(38)).unwrap();
+            file.write_all(&20u16.to_le_bytes()).unwrap();
+            let err = WavStore.load(file.path()).unwrap_err();
+            assert!(err.to_string().contains("20-bit"));
+        }
+    }
 
     #[test]
     fn stereo_round_trip_clips_overloads() {

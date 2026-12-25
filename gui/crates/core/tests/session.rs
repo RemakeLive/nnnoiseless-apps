@@ -14,6 +14,7 @@ const DELAY: usize = 700;
 /// Scales the signal: by one half, or to silence.
 #[derive(Default)]
 struct Fake {
+    monitor_resets: Mutex<Vec<usize>>,
     /// The cable and how many samples it got, per block.
     sent: Mutex<Vec<Option<(Device, usize)>>>,
 }
@@ -110,6 +111,9 @@ impl LiveHost for Fake {
         loop {
             let mut play = Playback::default();
             let flow = on_block(&[0.4; 441], &mut play, false)?;
+            if play.reset_listen {
+                self.monitor_resets.lock().unwrap().push(play.listen.len());
+            }
             let sent = play.cable_to.map(|to| (to, play.cable.len()));
             self.sent.lock().unwrap().push(sent);
             if flow.is_break() {
@@ -327,6 +331,64 @@ fn live_changes_apply_in_place_and_the_take_stays_aligned() {
 }
 
 #[test]
+fn live_gain_changes_ramp_even_when_the_model_holds_the_output_until_stop() {
+    for param in [Param::InputGain, Param::OutputGain] {
+        let mut s = session();
+        let effect = s.handle(Event::StartLive).unwrap();
+        let id = effect.job().unwrap();
+        let (sender, control) = mpsc::channel();
+        let mut settings = s.settings().clone();
+        settings.set(param, 6.0);
+        sender
+            .send(LiveControl::Settings(Box::new(settings)))
+            .unwrap();
+        run(
+            effect,
+            &ports(),
+            Job {
+                emit: &mut |e| {
+                    s.handle(Event::Job(id, e));
+                },
+                cancelled: &|| true,
+                control: &control,
+            },
+        );
+        let out = &s.result().unwrap().audio.channels()[0];
+        assert!((out[0] - 0.2).abs() < 0.001);
+        assert!(out[..240].windows(2).all(|pair| pair[0] < pair[1]));
+        assert!(out[239] > 0.39);
+        assert_eq!(out[239], out[440]);
+    }
+}
+
+#[test]
+fn changing_or_disabling_listen_discards_the_monitor_queue() {
+    let mut s = session();
+    s.handle(Event::SetMonitor(Monitor::Input));
+    let effect = s.handle(Event::StartLive).unwrap();
+    let host = Arc::new(Fake::default());
+    let (sender, control) = mpsc::channel();
+    let mut changes = [Monitor::Output, Monitor::Output, Monitor::Off].into_iter();
+    run(
+        effect,
+        &Ports {
+            host: host.clone(),
+            ..ports()
+        },
+        Job {
+            emit: &mut |_| {
+                if let Some(m) = changes.next() {
+                    sender.send(LiveControl::Monitor(m)).unwrap();
+                }
+            },
+            cancelled: &|| host.sent.lock().unwrap().len() >= 20,
+            control: &control,
+        },
+    );
+    assert_eq!(*host.monitor_resets.lock().unwrap(), [441, 0]);
+}
+
+#[test]
 fn stopping_live_waits_for_the_take() {
     let mut s = session();
     s.handle(Event::StartLive);
@@ -340,12 +402,32 @@ fn stopping_live_waits_for_the_take() {
     ));
 }
 
+fn list_cables(s: &mut Session, status: Cables) -> Option<Effect> {
+    let generation = s.begin_cable_query();
+    s.handle(Event::Cables(generation, Ok(status)))
+}
+
+#[test]
+fn older_queries_cannot_clear_a_failed_switch_or_replace_newer_status() {
+    let mut s = session();
+    let old = s.begin_cable_query();
+    list_cables(&mut s, cables(false, true));
+    s.handle(Event::Cables(old, Ok(cables(false, false))));
+    assert!(s.cables().speaker.is_some());
+    s.handle(Event::SwitchCable(Cable::Speaker, false));
+    let during = s.begin_cable_query();
+    s.handle(Event::CablesSwitched(Err(Error::Io("refused".into()))));
+    s.handle(Event::Cables(during, Ok(cables(false, false))));
+    assert_eq!(s.cable_error(), Some("refused"));
+    assert!(s.cables().speaker.is_some());
+}
+
 #[test]
 fn cables_are_switched_one_at_a_time_and_kept_while_live() {
     let mut s = session();
     // Until the sound server answers there is nothing to switch.
     assert!(!s.can_switch(Cable::Microphone));
-    s.handle(Event::Cables(Ok(cables(false, false))));
+    list_cables(&mut s, cables(false, false));
     assert!(matches!(
         s.handle(Event::SwitchCable(Cable::Microphone, true)),
         Some(Effect::SwitchCable(Cable::Microphone, true))
@@ -353,13 +435,13 @@ fn cables_are_switched_one_at_a_time_and_kept_while_live() {
     assert!(s.handle(Event::SwitchCable(Cable::Speaker, true)).is_none());
     assert!(!s.can_start_live());
     assert!(s.handle(Event::StartLive).is_none());
-    s.handle(Event::Cables(Ok(cables(false, false))));
+    list_cables(&mut s, cables(false, false));
     assert!(!s.can_start_live());
     s.handle(Event::CablesSwitched(Err(Error::Io("refused".into()))));
     assert_eq!(s.cable_error(), Some("refused"));
     assert!(s.can_switch(Cable::Microphone));
 
-    s.handle(Event::Cables(Ok(cables(true, false))));
+    list_cables(&mut s, cables(true, false));
     assert!(!s.is_connected(Cable::Microphone));
     s.handle(Event::ConnectCable(Cable::Microphone, true));
     assert!(s.is_connected(Cable::Microphone));
@@ -375,13 +457,13 @@ fn the_virtual_speaker_replaces_the_microphone_and_is_heard() {
     s.handle(Event::ConnectCable(Cable::Speaker, true));
     assert_eq!(s.input(), &device("usb"));
 
-    s.handle(Event::Cables(Ok(cables(false, true))));
+    list_cables(&mut s, cables(false, true));
     s.handle(Event::ConnectCable(Cable::Speaker, true));
     assert_eq!(s.input(), &device("speaker"));
     assert_eq!(s.monitor(), Monitor::Output);
 
     // Without the cable the microphone returns, and nothing plays next to it.
-    s.handle(Event::Cables(Ok(cables(false, false))));
+    list_cables(&mut s, cables(false, false));
     assert_eq!(s.input(), &device("usb"));
     assert_eq!(s.monitor(), Monitor::Off);
 }
@@ -390,7 +472,7 @@ fn the_virtual_speaker_replaces_the_microphone_and_is_heard() {
 fn a_live_run_feeds_the_virtual_microphone_as_soon_as_it_exists() {
     let mut s = session();
     let effect = s.handle(Event::StartLive).unwrap();
-    assert!(s.handle(Event::Cables(Ok(cables(true, false)))).is_none());
+    assert!(list_cables(&mut s, cables(true, false)).is_none());
     let Some(Effect::Control(created)) = s.handle(Event::ConnectCable(Cable::Microphone, true))
     else {
         panic!("the running job was not told")
@@ -430,11 +512,11 @@ fn a_live_run_feeds_the_virtual_microphone_as_soon_as_it_exists() {
 #[test]
 fn losing_the_live_speaker_ends_the_job_coherently() {
     let mut s = session();
-    s.handle(Event::Cables(Ok(cables(false, true))));
+    list_cables(&mut s, cables(false, true));
     s.handle(Event::ConnectCable(Cable::Speaker, true));
     s.handle(Event::StartLive).unwrap();
     assert!(matches!(
-        s.handle(Event::Cables(Ok(cables(false, false)))),
+        list_cables(&mut s, cables(false, false)),
         Some(Effect::Stop)
     ));
     assert_eq!(s.monitor(), Monitor::Off);
