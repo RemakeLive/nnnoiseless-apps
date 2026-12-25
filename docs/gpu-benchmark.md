@@ -52,7 +52,7 @@ The archived results can be regenerated without a GPU or the training cache:
 python3 gpu/summary.py gpu/results
 ```
 
-To collect new measurements, build with a Vulkan SDK/driver available and use the exact validation cache from the [training guide](training.md#prepare-the-original-cache). Verify the cache and model hashes before comparing. Adjust the ICD path to your installation, and write a separate output directory.
+To collect new measurements, build with a Vulkan SDK/driver available and use the exact validation cache from the [training guide](../../nnnoiseless-training/docs/training.md#prepare-the-original-cache). Verify the cache and model hashes before comparing. Adjust the ICD path to your installation, and write a separate output directory.
 
 ```bash
 set -o errexit -o pipefail
@@ -67,11 +67,11 @@ rustc -V
 lscpu
 nvidia-smi
 vulkaninfo --summary
-sha256sum src/weights.rnn training/variant-large.rnn "$cache"
+sha256sum ../nnnoiseless/src/weights.rnn ../nnnoiseless/src/presets/variant-large.rnn "$cache"
 cargo build --manifest-path gpu/Cargo.toml --release --locked
 bin=gpu/target/release/rnnoise-gpu-bench
 for i in 1 2 3; do
-    "$bin" src/weights.rnn "$cache" > "$out/base-$i.csv"
+    "$bin" ../nnnoiseless/src/weights.rnn "$cache" > "$out/base-$i.csv"
     "$bin" training/variant-large.rnn "$cache" > "$out/large-$i.csv"
 done
 python3 gpu/summary.py "$out"
@@ -80,6 +80,6 @@ nvidia-smi
 
 | Input | Expected SHA-256 |
 |---|---|
-| `src/weights.rnn` | `e6de5fbfadf7ec91d1b24d6a6ccfd0290cb4d8bf555c5eab3ce41506f67a58b1` |
+| `../nnnoiseless/src/weights.rnn` | `e6de5fbfadf7ec91d1b24d6a6ccfd0290cb4d8bf555c5eab3ce41506f67a58b1` |
 | `training/variant-large.rnn` | `40a0bb76ccff3187ac65b0245070ff301e8c247725e0d9e76d1072b3974cb92f` |
 | `val.f32` | `e1c5acd1c8d757d8777d964f170a0abb67390474b5050d4f9be6e139d028922f` |

@@ -1,5 +1,5 @@
 //! Set FASTENHANCER_MODELS and ENGINE_FIXTURES as for tests/engine.rs.
-//! cargo run --release --features engine --example engine_bench -- 9
+//! cargo run --release --manifest-path benchmarks/probes/Cargo.toml --bin engine_bench -- 9
 #[cfg(not(feature = "engine"))]
 fn main() {
     eprintln!("Enable --features engine to run this benchmark");

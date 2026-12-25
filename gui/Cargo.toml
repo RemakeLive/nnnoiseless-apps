@@ -15,7 +15,7 @@ gui-tokens = { path = "crates/tokens" }
 gui-widgets = { path = "crates/widgets" }
 gui-core = { path = "crates/core" }
 gui-engine = { path = "crates/engine" }
-nnnoiseless = { path = "..", default-features = false }
+nnnoiseless = { version = "0.2.0", path = "../../nnnoiseless", default-features = false }
 hound = "3.4.0"
 iced = { version = "0.14", features = ["canvas", "advanced"] }
 iced_test = "0.14"

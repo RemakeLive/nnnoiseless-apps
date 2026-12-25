@@ -1,5 +1,0 @@
-{"name": "vi512", "width": 512, "control": false, "batch": 64, "lr": 6e-05, "seed": 1729, "torch": "2.9.1+cu128", "initial": "40a0bb76ccff3187ac65b0245070ff301e8c247725e0d9e76d1072b3974cb92f", "gpu": "Tesla T4", "sequences": 2560}
-{"step": 640, "mean_loss": 1.0254319906234741, "seconds": 16.43640312200114, "sha256": "45da552e87dc1868e9a577bb18e043cbb147e19f356befed00859162ea03a843", "peak": 5371233792}
-{"step": 1280, "mean_loss": 1.0054515600204468, "seconds": 32.84390666299987, "sha256": "3f7455353dac2c6bbbbfa8c7f72bf767aa19fc982c489daea33a0c4ed4ee74f2", "peak": 5371233792}
-{"step": 2560, "mean_loss": 1.00243079662323, "seconds": 65.65451680000115, "sha256": "33ac5e4444f7d318e269fb52e917f63055f2d6c66b0212bbf8a821d8b9cdd062", "peak": 5371233792}
-{"step": 3840, "mean_loss": 0.9911951422691345, "seconds": 98.46426654600145, "sha256": "f3909509b0d99566e20fb084efd1b8bfbf82dd01dc8456a5fb5343cffba196cb", "peak": 5371233792}

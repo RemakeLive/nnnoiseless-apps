@@ -2,13 +2,13 @@
 
 [Documentation index](README.md)
 
-The built-in model remains the default. Use `fast` when CPU cost matters, `balanced` as the general-purpose opt-in choice, and `best` for the highest mean fidelity measured on the internal suites. The names are trade-offs, not rankings for every recording. See [training and data provenance](training.md) before redistributing derived weights.
+The built-in model remains the default. Use `fast` when CPU cost matters, `balanced` as the general-purpose opt-in choice, and `best` for the highest mean fidelity measured on the internal suites. The names are trade-offs, not rankings for every recording. See [training and data provenance](../../nnnoiseless-training/docs/training.md) before redistributing derived weights.
 
 ## Presets and model formats
 
 | CLI choice | Weight file | Suppression GRU width | Bytes | Matrix MACs / active frame |
 |---|---|---:|---:|---:|
-| No options | `src/weights.rnn` (v1) | 96 | 87,521 | 86,952 |
+| No options | `nnnoiseless/src/weights.rnn` (v1) | 96 | 87,521 | 86,952 |
 | `--preset fast` | `training/variant-small.rnn` (v2) | 48 | 49,219 | 48,744 |
 | `--preset balanced` | `training/candidate-balanced.rnn` (v2) | 96 | 87,571 | 86,952 |
 | `--preset best` | `training/variant-large.rnn` (v2) | 160 | 160,211 | 159,400 |
@@ -23,7 +23,7 @@ target/release/nnnoiseless --preset balanced noisy.wav enhanced.wav
 
 ## Resized models: quality and cost
 
-The [validation suite](../training/results/variants/validation.jsonl) and [test suite](../training/results/variants/test.jsonl) each contain 72 mixtures, 6 clean-speech controls, 6 noise-only controls, and digital silence. Each mixture lasts 20 seconds and uses a grid of six SNRs (−5 to +20 dB), with or without foreground noise, with or without inserted pauses, and three nominal PCM levels. The [suite generator](../training/suite.py) checks block separation among splits, but the mixtures reuse blocks and do not establish that speakers and recording environments are independent.
+The [validation suite](../../nnnoiseless-training/training/results/variants/validation.jsonl) and [test suite](../../nnnoiseless-training/training/results/variants/test.jsonl) each contain 72 mixtures, 6 clean-speech controls, 6 noise-only controls, and digital silence. Each mixture lasts 20 seconds and uses a grid of six SNRs (−5 to +20 dB), with or without foreground noise, with or without inserted pauses, and three nominal PCM levels. The [suite generator](../../nnnoiseless-training/training/suite.py) checks block separation among splits, but the mixtures reuse blocks and do not establish that speakers and recording environments are independent.
 
 | Model | Validation SI-SDR / SNR, dB | Test SI-SDR / SNR, dB | Test SI-SDR wins vs. built-in | CLI wall time (120 s) | Median peak RSS |
 |---|---:|---:|---:|---:|---:|
@@ -33,7 +33,7 @@ The [validation suite](../training/results/variants/validation.jsonl) and [test 
 | Balanced | 12.638 / 13.004 | 13.183 / 13.522 | 72/72 | 0.53241 s | 4,288 KiB |
 | Best | 12.783 / 13.145 | 13.305 / 13.632 | 72/72 | 0.68704 s | 4,608 KiB |
 
-These are means in dB across individual mixtures. Timing and memory are medians from [10 interleaved runs](../training/results/variants/cost.json) per model after warm-up on a Xeon Platinum 8259CL, using one pinned logical CPU, Rust 1.100.0 in release mode, and identical 120-second input. Time includes the complete CLI, file I/O, and GNU time. Relative to the built-in model, `fast` reduced MACs by 43.94% and wall time by 14.89%. `best` was 29.25% slower, buying about +0.123 dB test SI-SDR over `balanced`; that margin has not been evaluated in a listening test.
+These are means in dB across individual mixtures. Timing and memory are medians from [10 interleaved runs](../../nnnoiseless-training/training/results/variants/cost.json) per model after warm-up on a Xeon Platinum 8259CL, using one pinned logical CPU, Rust 1.100.0 in release mode, and identical 120-second input. Time includes the complete CLI, file I/O, and GNU time. Relative to the built-in model, `fast` reduced MACs by 43.94% and wall time by 14.89%. `best` was 29.25% slower, buying about +0.123 dB test SI-SDR over `balanced`; that margin has not been evaluated in a listening test.
 
 The worst `fast` regression was a −5 dB input with pauses (case 4): SI-SDR fell from 4.040 to 2.227 dB, and pause residual rose from −45.91 to −36.57 dBFS. `balanced` won on 39 of 44 measurable test pauses but its worst residual rose by 19.107 dB (case 60). Noise-only residual was worse on validation and better on test than the built-in model, with just six cases per split. Do not infer a noise-only suppression guarantee. All five models returned exact zero for digital silence.
 
@@ -41,9 +41,9 @@ Metrics compare directly to aligned references: mean-centered SI-SDR, direct SNR
 
 ### Reproduce the resized-model results
 
-The [frozen manifest](../training/results/variants/frozen.json) records candidate hashes, final selection, and evaluation inputs. Weights were selected on validation before the single held-out pass. The frozen manifest left the large model without a preset; exposing it later as `best` did not change weights or evaluation. `fast` is the 48-wide checkpoint at step 1,280 with gain scale 1.30, and `best` is the 160-wide checkpoint at step 2,560 with gain scale 1.15. The width changes start from `balanced`: the 48-wide variant selects units using activation and gain-head norms and projects the removed units by regularized least squares; the 160-wide variant adds units with zero outgoing connections initially. The [training sweeps](../training/results/variants) keep per-step validation, calibration, and parity evidence.
+The [frozen manifest](../../nnnoiseless-training/training/results/variants/frozen.json) records candidate hashes, final selection, and evaluation inputs. Weights were selected on validation before the single held-out pass. The frozen manifest left the large model without a preset; exposing it later as `best` did not change weights or evaluation. `fast` is the 48-wide checkpoint at step 1,280 with gain scale 1.30, and `best` is the 160-wide checkpoint at step 2,560 with gain scale 1.15. The width changes start from `balanced`: the 48-wide variant selects units using activation and gain-head norms and projects the removed units by regularized least squares; the 160-wide variant adds units with zero outgoing connections initially. The [training sweeps](../../nnnoiseless-training/training/results/variants) keep per-step validation, calibration, and parity evidence.
 
-Run from the root in the environment described in the [training guide](training.md). The first block rebuilds and validates the existing selected weights without retraining. Evaluation requires the original data and the final test should not be used to rescore candidate selection.
+Run from the root in the environment described in the [training guide](../../nnnoiseless-training/docs/training.md). The first block rebuilds and validates the existing selected weights without retraining. Evaluation requires the original data and the final test should not be used to rescore candidate selection.
 
 ```bash
 export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1
@@ -58,7 +58,7 @@ python training/variant_cost.py "$out/cost.json" "${models[@]}"
 python training/suite.py test "$out/test.jsonl"
 ```
 
-To rerun training, first prepare the [feature cache](training.md#prepare-the-original-cache). Use the same spectral cache as the balanced run; its [reference](../training/balance.py) and [feature code](../training/spectral.py) are tracked. Use fresh run names.
+To rerun training, first prepare the [feature cache](../../nnnoiseless-training/docs/training.md#prepare-the-original-cache). Use the same spectral cache as the balanced run; its [reference](../../nnnoiseless-training/training/balance.py) and [feature code](../../nnnoiseless-training/training/spectral.py) are tracked. Use fresh run names.
 
 ```bash
 out=$(mktemp -d)
@@ -76,7 +76,7 @@ python training/export.py "$dir/repro-scratch" "$out/scratch.rnn"
 cmp "$dir/repro-scratch/best.rnn" "$out/scratch.rnn"
 ```
 
-CUDA repeats of the resized runs had similar validation losses but differed by 841 and 10,651 bytes after calibration for widths 48 and 160, respectively. The repeats did not alter selection. [Frozen pre-calibration files](../training/results/variants/precalibration) allow tests to reconstruct the exact final bytes without reproducing the GPU training. On each 85-case suite, the archived Rust/PyTorch parity check compared 170,000 frames × 23 outputs per model with absolute tolerance 0.001 and zero relative tolerance. See the [sweep artifacts](../training/results/variants) for results by case, condition, and model.
+CUDA repeats of the resized runs had similar validation losses but differed by 841 and 10,651 bytes after calibration for widths 48 and 160, respectively. The repeats did not alter selection. [Frozen pre-calibration files](../../nnnoiseless-training/training/results/variants/precalibration) allow tests to reconstruct the exact final bytes without reproducing the GPU training. On each 85-case suite, the archived Rust/PyTorch parity check compared 170,000 frames × 23 outputs per model with absolute tolerance 0.001 and zero relative tolerance. See the [sweep artifacts](../../nnnoiseless-training/training/results/variants) for results by case, condition, and model.
 
 ## Earlier 12-clip experiments
 
@@ -90,10 +90,10 @@ These results use the original 12 held-out mixtures, not the later 72-mixture gr
 | Rust validation loss | — | 0.143702 | 0.080300 | 0.111481 |
 | Rust test VAD mean squared error | — | 0.10049 | 0.03973 | 0.04847 |
 
-**T4 fine-tune:** The validation loss dropped by 44.1%, but SI-SDR fell in 9 of 12 test mixtures. One +3.30 dB improvement accounts for most of the small mean gain. The [40-step smoke run](../training/results/smoke.jsonl) and [12,800-step main run](../training/results/t4.jsonl) ran at 44.13 and 57.84 updates/s, respectively. Main-run synchronized training time was 221.291 s, excluding warm-up, CUDA graph capture, validation, and checkpoint writes. Peak allocated/reserved GPU memory was 101.04/176 MiB. Step 7,040 produced the lowest quantized validation loss, and its export matched `best.rnn` byte for byte. See [per-clip audio results](../training/results/audio.json), [parity](../training/results/candidate.json), and [candidate SHA-256](../training/results/candidate.sha256).
+**T4 fine-tune:** The validation loss dropped by 44.1%, but SI-SDR fell in 9 of 12 test mixtures. One +3.30 dB improvement accounts for most of the small mean gain. The [40-step smoke run](../../nnnoiseless-training/training/results/smoke.jsonl) and [12,800-step main run](../../nnnoiseless-training/training/results/t4.jsonl) ran at 44.13 and 57.84 updates/s, respectively. Main-run synchronized training time was 221.291 s, excluding warm-up, CUDA graph capture, validation, and checkpoint writes. Peak allocated/reserved GPU memory was 101.04/176 MiB. Step 7,040 produced the lowest quantized validation loss, and its export matched `best.rnn` byte for byte. See [per-clip audio results](../../nnnoiseless-training/training/results/audio.json), [parity](../../nnnoiseless-training/training/results/candidate.json), and [candidate SHA-256](../../nnnoiseless-training/training/results/candidate.sha256).
 
-**Balanced fine-tune:** The step-960 candidate at gain scale 1.2 was frozen on validation before test ([SHA-256](../training/results/balance/selected.sha256)). On the [held-out run](../training/results/balance/test.json), it won all 12 mixtures in SI-SDR and SNR. Mean improvements were +1.062 and +0.973 dB, with median improvements of +0.582 and +0.567 dB. Pause residual improved in 10 of 12 cases, but rose by 2.154 dB in case 3 and 4.655 dB in case 8. Their total squared errors still fell 6.41% and 15.69%, respectively; a pause can still sound worse despite the overall improvement. See [pause energy](../training/results/balance/pause-cost.json).
+**Balanced fine-tune:** The step-960 candidate at gain scale 1.2 was frozen on validation before test ([SHA-256](../../nnnoiseless-training/training/results/balance/selected.sha256)). On the [held-out run](../../nnnoiseless-training/training/results/balance/test.json), it won all 12 mixtures in SI-SDR and SNR. Mean improvements were +1.062 and +0.973 dB, with median improvements of +0.582 and +0.567 dB. Pause residual improved in 10 of 12 cases, but rose by 2.154 dB in case 3 and 4.655 dB in case 8. Their total squared errors still fell 6.41% and 15.69%, respectively; a pause can still sound worse despite the overall improvement. See [pause energy](../../nnnoiseless-training/training/results/balance/pause-cost.json).
 
-The [balanced timing data](../training/results/balance/benchmark.json) compare 24 alternating pairs on the same 240-second validation input with a warm-up per variant. Mean CLI time rose 0.197%, paired median rose 0.296%, median peak RSS remained 4,224 KiB, and the weight file grew by 50 bytes. The 1% budget was met in aggregate, not in every pair. The [Rust/PyTorch check](../training/results/balance/candidate.json) compared 23 outputs per frame on 24 sequences totaling 48,000 frames; the largest absolute candidate error was 2.68 × 10⁻⁵. [The training repeat](../training/results/balance/repeat.jsonl) reproduced the selected hash. In [60 validation remixes](../training/results/balance/remix-scales.jsonl) the final candidate won 59 in both fidelity metrics; these remixes reuse original blocks.
+The [balanced timing data](../../nnnoiseless-training/training/results/balance/benchmark.json) compare 24 alternating pairs on the same 240-second validation input with a warm-up per variant. Mean CLI time rose 0.197%, paired median rose 0.296%, median peak RSS remained 4,224 KiB, and the weight file grew by 50 bytes. The 1% budget was met in aggregate, not in every pair. The [Rust/PyTorch check](../../nnnoiseless-training/training/results/balance/candidate.json) compared 23 outputs per frame on 24 sequences totaling 48,000 frames; the largest absolute candidate error was 2.68 × 10⁻⁵. [The training repeat](../../nnnoiseless-training/training/results/balance/repeat.jsonl) reproduced the selected hash. In [60 validation remixes](../../nnnoiseless-training/training/results/balance/remix-scales.jsonl) the final candidate won 59 in both fidelity metrics; these remixes reuse original blocks.
 
-See the [complete training guide](training.md) for the cache, selection procedure, exact commands, and publishing constraints.
+See the [complete training guide](../../nnnoiseless-training/docs/training.md) for the cache, selection procedure, exact commands, and publishing constraints.

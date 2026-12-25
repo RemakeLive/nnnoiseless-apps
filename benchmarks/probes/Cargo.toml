@@ -1,0 +1,23 @@
+[package]
+name = "nnnoiseless-benchmark-probes"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+description = "Benchmark bridge binaries (platform/engine probes) built against the nnnoiseless crate"
+
+[[bin]]
+name = "platform_probe"
+path = "platform_probe.rs"
+
+[[bin]]
+name = "engine_bench"
+path = "engine_bench.rs"
+
+[dependencies]
+nnnoiseless = { version = "0.2.0", path = "../../../nnnoiseless", default-features = false, features = ["fastenhancer", "engine"] }
+sha2 = "0.10"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

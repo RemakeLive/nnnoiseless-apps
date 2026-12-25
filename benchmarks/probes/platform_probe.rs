@@ -2,11 +2,17 @@
 //! Little-endian protocol: u32 sample count, f32 samples. Reply: u64 ns, f32 output.
 use nnnoiseless::{denoise_offline, DenoiseParams, FastEnhancer, FastEnhancerPreset};
 use std::io::{self, Read, Write};
-use std::{env, path::Path, time::Instant};
+use std::{
+    env,
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let name = env::args().nth(1).ok_or("expected a model name")?;
-    let models = Path::new("web/public/models");
+    let models: PathBuf = env::var_os("NNNOISELESS_MODELS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| Path::new("../../web/public/models").to_path_buf());
     let mut student = if name == "RNNoise" {
         None
     } else {

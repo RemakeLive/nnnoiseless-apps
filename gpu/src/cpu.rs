@@ -2,10 +2,10 @@
 use std::sync::OnceLock;
 
 #[allow(dead_code)]
-#[path = "../../src/simd.rs"]
+#[path = "../../../nnnoiseless/src/simd.rs"]
 mod simd;
 #[allow(dead_code)]
-#[path = "../../src/util.rs"]
+#[path = "../../../nnnoiseless/src/util.rs"]
 pub(crate) mod util;
 
 pub(crate) const NB_BANDS: usize = 22;
@@ -39,7 +39,7 @@ impl BandTables {
 
 #[allow(dead_code)]
 pub(crate) mod rnn {
-    include!("../../src/rnn.rs");
+    include!("../../../nnnoiseless/src/rnn.rs");
 
     impl RnnModel {
         // Keep matvec's row-major layout, with a final row for biases. Construct

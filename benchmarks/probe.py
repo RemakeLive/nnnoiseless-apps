@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @contextmanager
 def probe(name):
-    with subprocess.Popen([ROOT / 'target/release/examples/platform_probe', name],
+    with subprocess.Popen([ROOT / 'benchmarks/probes/target/release/platform_probe', name],
                           cwd=ROOT, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
         def run(samples):
             process.stdin.write(struct.pack('<I', len(samples)))

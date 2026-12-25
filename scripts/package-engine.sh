@@ -5,7 +5,7 @@
 set -eu
 
 cd "$(dirname "$0")/.."
-VERSION="${1:-$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)}"
+VERSION="${1:-$(sed -n 's/^version = "\(.*\)"/\1/p' ../nnnoiseless/Cargo.toml | head -1)}"
 
 # npm rejects the manifest unless the version is valid semver; fail before
 # building instead of publishing an uninstallable artifact.
@@ -15,7 +15,7 @@ esac
 echo "$VERSION" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$' \
     || { echo "not valid semver: $VERSION" >&2; exit 1; }
 NAME="nnnoiseless-engine"
-WORK="target/engine-package"
+WORK="$PWD/target/engine-package"
 DIST="dist"
 
 rm -rf "$WORK"
@@ -23,9 +23,9 @@ mkdir -p "$WORK/pkg" "$DIST"
 
 # relaxed-simd is required by the engine kernels; browsers without it fail at
 # instantiation time and init() rejects, as documented.
-RUSTFLAGS="-C target-feature=+simd128,+relaxed-simd" wasm-pack build \
+( cd ../nnnoiseless && RUSTFLAGS="-C target-feature=+simd128,+relaxed-simd" wasm-pack build \
     --target web --out-dir "$WORK/pkg" \
-    --no-default-features --features wasm,engine
+    --no-default-features --features wasm,engine )
 
 PKG="$WORK/$NAME"
 mkdir -p "$PKG/models"

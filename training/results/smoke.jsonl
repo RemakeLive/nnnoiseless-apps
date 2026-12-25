@@ -1,2 +1,0 @@
-{"run": "smoke", "groups": 1, "every": 8, "batch": 64, "lr": 0.00015, "seed": 1729, "gpu": "Tesla T4", "torch": "2.9.1+cu128", "cuda": "12.8", "chunk": 50, "sequences": 1024, "baseline": 0.1437017023563385}
-{"step": 40, "train_mean": 0.14536855854094027, "first": 0.2605184316635132, "last": 0.09949763119220734, "validation": 0.11593680828809738, "best": 0.11593680828809738, "seconds": 0.9064446390000285, "steps_s": 44.128453386990294, "chunks_s": 2824.221016767379, "sequences_s": 70.60552541918447, "peak_allocated_mib": 68.7734375, "peak_reserved_mib": 142.0}

@@ -1,4 +1,4 @@
-name: Rust core and web checks
+name: WASM and TypeScript build
 
 on:
   push:
@@ -9,61 +9,17 @@ permissions:
   contents: read
 
 jobs:
-  rust:
-    name: Rust core tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Install system libraries for the PipeWire tray app
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libpipewire-0.3-dev libspa-0.2-dev libasound2-dev clang libclang-dev \
-            libx11-dev libxext-dev libxft-dev libxinerama-dev libxcursor-dev \
-            libxrender-dev libxfixes-dev libpango1.0-dev libgl1-mesa-dev libglu1-mesa-dev
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - name: Cache the Forge store
-        if: runner.os == 'Linux'
-        uses: actions/cache@v4
-        with:
-          path: ~/.forge/store
-          key: forge-store-${{ runner.os }}-${{ hashFiles('Cargo.lock', '.github/workflows/web.yml') }}
-          restore-keys: forge-store-${{ runner.os }}-
-
-      - name: Install Forge
-        if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          curl --proto '=https' --tlsv1.2 -fsSL https://raw.githubusercontent.com/0xtlt/forge/main/install.sh | sh -s -- --version v0.2.2
-          echo "$HOME/.forge/bin" >> "$GITHUB_PATH"
-
-      - name: Verify the standalone nnnoiseless package
-        run: cargo package --locked -p nnnoiseless --allow-dirty --no-verify
-
-      - name: Check formatting
-        run: cargo fmt --all --check
-
-      - name: Check clippy
-        shell: bash
-        run: |
-          BUILDER=cargo; command -v forge >/dev/null 2>&1 && BUILDER=forge
-          $BUILDER clippy --workspace -- -D warnings
-
-      - name: Run tests
-        shell: bash
-        run: |
-          BUILDER=cargo; command -v forge >/dev/null 2>&1 && BUILDER=forge
-          $BUILDER test --workspace
-
   wasm:
     name: WASM and TypeScript build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+
+      - name: Check out the nnnoiseless crate as a sibling
+        uses: actions/checkout@v4
+        with:
+          repository: RemakeLive/nnnoiseless
+          path: ../nnnoiseless
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -75,7 +31,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.forge/store
-          key: forge-store-${{ runner.os }}-${{ hashFiles('Cargo.lock', '.github/workflows/web.yml') }}
+          key: forge-store-${{ runner.os }}-${{ hashFiles('../nnnoiseless/Cargo.lock', '.github/workflows/web.yml') }}
           restore-keys: forge-store-${{ runner.os }}-
 
       - name: Install Forge

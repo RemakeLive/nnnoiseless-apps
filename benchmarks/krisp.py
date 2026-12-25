@@ -161,7 +161,7 @@ def main():
         probe_file = ROOT / "benchmarks/probe_py.py"
     else:
         from probe import probe
-        probe_file = ROOT / "target/release/examples/platform_probe"
+        probe_file = ROOT / "benchmarks/probes/target/release/platform_probe"
     graph = ROOT / "web/public/models" / f"{args.model}.onnx"
     checksum = hashlib.sha256(graph.read_bytes()).hexdigest()
     if "ORT_DYLIB_PATH" not in os.environ:

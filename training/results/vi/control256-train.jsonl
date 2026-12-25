@@ -1,5 +1,0 @@
-{"name": "control256", "width": 256, "control": true, "batch": 64, "lr": 6e-05, "seed": 1729, "torch": "2.9.1+cu128", "initial": "40a0bb76ccff3187ac65b0245070ff301e8c247725e0d9e76d1072b3974cb92f", "gpu": "Tesla T4", "sequences": 2560}
-{"step": 640, "mean_loss": 1.0312817096710205, "seconds": 29.278890067000248, "sha256": "6b5180a2bb413a7dc56bf70d873896adc005d783db89c00506cc98d4aad2c590", "peak": 5368498688}
-{"step": 1280, "mean_loss": 1.012186884880066, "seconds": 58.58226526399994, "sha256": "4b0e2170293796b928e362b48c14f8ac7dd270f2be9d656457e8ec16f49be008", "peak": 5368498688}
-{"step": 2560, "mean_loss": 1.0105715990066528, "seconds": 117.4830888109991, "sha256": "9ef2ebfcdbb01b62b217c29cd0251411e73d62a6a274c28a0870a2c8fa7ffb4b", "peak": 5368498688}
-{"step": 3840, "mean_loss": 1.000933051109314, "seconds": 166.34470641000007, "sha256": "d5323b25baccc518852211ffe05eba5efc2e986ef503f97f48759f04f2f339cf", "peak": 5368498688}

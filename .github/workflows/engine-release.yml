@@ -19,6 +19,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check out the nnnoiseless crate as a sibling
+        uses: actions/checkout@v4
+        with:
+          repository: RemakeLive/nnnoiseless
+          path: ../nnnoiseless
+
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: wasm32-unknown-unknown
@@ -38,7 +44,7 @@ jobs:
           elif [ -n "${GITHUB_REF##refs/tags/engine-v}" ] && [ "${GITHUB_REF##refs/tags/engine-v}" != "$GITHUB_REF" ]; then
             echo "value=${GITHUB_REF##refs/tags/engine-v}" >> "$GITHUB_OUTPUT"
           else
-            echo "value=$(sed -n 's/^version = \"\(.*\)\"/\1/p' Cargo.toml | head -1)" >> "$GITHUB_OUTPUT"
+            echo "value=$(sed -n 's/^version = \"\(.*\)\"/\1/p' ../nnnoiseless/Cargo.toml | head -1)" >> "$GITHUB_OUTPUT"
           fi
 
       - name: Package the engine

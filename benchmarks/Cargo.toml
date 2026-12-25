@@ -9,8 +9,13 @@ publish = false
 name = "native_probe"
 path = "native_probe.rs"
 
+[[bench]]
+name = "denoise"
+path = "denoise_bench.rs"
+harness = false
+
 [dependencies]
-nnnoiseless = { path = "..", default-features = false }
+nnnoiseless = { version = "0.2.0", path = "../../nnnoiseless", default-features = false }
 
 [profile.release]
 lto = "thin"

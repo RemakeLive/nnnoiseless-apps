@@ -1,41 +1,17 @@
-/target/
+**/target/
 **.wav
-
-# Web demo: dependencies, bundle output, and wasm-pack artifacts.
+!web/public/audio/*.wav
+!web/public/tour/*.wav
+/web/exports/
 web/node_modules/
 web/dist/
 web/src/pkg/
 web/src/pkg-worklet/
 web/src/pkg-engine/
-/benches/criterion/target/
-
-# Local training inputs, feature caches, optimizer states and rendered audio.
-/training/data/
-/training/cache/
-/training/checkpoints/
-/training/audio/
-/training/**/*.pt
-/training/**/*.pth
-/training/**/*.pcm
-/training/**/*.sw
-/training/**/__pycache__/
-
-# Offline demo speech generator
-/.cache/phonon/
-/.cache/kokoro/
-!web/public/audio/*.wav
-
-# Local Voice Isolator weights, inference helper and private Python environment.
-/.cache/voice-isolator/
-
-# Short Kokoro takes for the narrated benchmark tour.
-!web/public/tour/*.wav
-/web/exports/
-__pycache__/
-*.pyc
-dist/
-
-# Local env overrides (web/.env.example stays tracked as the template).
 web/.env
 web/.env.local
 web/.env.*.local
+__pycache__/
+*.pyc
+dist/
+.cache/
