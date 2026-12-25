@@ -7,6 +7,7 @@
 // whole clip, and the streaming `Denoiser` fed in the small blocks an
 // AudioWorklet would deliver.
 
+import { crateDir } from '../scripts/crate-dir.mjs';
 import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -162,7 +163,7 @@ denoiser.free();
 // --- Static models ----------------------------------------------------------
 
 const models = new URL('./public/models/', import.meta.url);
-const rust = await readFile(new URL('../../nnnoiseless/src/fastenhancer.rs', import.meta.url), 'utf8');
+const rust = await readFile(crateDir + '/src/fastenhancer.rs', 'utf8');
 const presets = [...rust.matchAll(/"(.*?)", "([a-f0-9]{64})",/g)];
 check('Found all native FastEnhancer presets', presets.length === 6);
 for (const [, name, expected] of presets) {

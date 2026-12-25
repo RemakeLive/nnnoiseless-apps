@@ -10,4 +10,5 @@ const metadata = JSON.parse(execFileSync('cargo', [
 ], { encoding: 'utf8', maxBuffer: 32 * 1024 * 1024 }));
 const crate = metadata.packages.find(pkg => pkg.name === 'nnnoiseless');
 if (!crate) throw new Error('Missing nnnoiseless dependency');
-console.log(dirname(crate.manifest_path));
+export const crateDir = dirname(crate.manifest_path);
+if (process.argv[1] === fileURLToPath(import.meta.url)) console.log(crateDir);
