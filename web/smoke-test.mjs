@@ -162,7 +162,7 @@ denoiser.free();
 // --- Static models ----------------------------------------------------------
 
 const models = new URL('./public/models/', import.meta.url);
-const rust = await readFile(new URL('../src/fastenhancer.rs', import.meta.url), 'utf8');
+const rust = await readFile(new URL('../../nnnoiseless/src/fastenhancer.rs', import.meta.url), 'utf8');
 const presets = [...rust.matchAll(/"(.*?)", "([a-f0-9]{64})",/g)];
 check('Found all native FastEnhancer presets', presets.length === 6);
 for (const [, name, expected] of presets) {
