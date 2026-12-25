@@ -24,3 +24,8 @@ bench = false
 # The included CPU sources also serve builds with these features in the parent.
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("reference", "low-memory"))'] }
+
+# The benchmark instruments private kernels from this exact source revision.
+[build-dependencies]
+nnnoiseless = { git = "https://github.com/RemakeLive/nnnoiseless.git", rev = "20d949d6ea34a265ed72dc2f0b03970623849e4b", default-features = false }
+serde_json = "1"
