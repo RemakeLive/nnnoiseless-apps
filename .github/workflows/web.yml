@@ -14,12 +14,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: nnnoiseless-apps
 
       - name: Check out the nnnoiseless crate as a sibling
         uses: actions/checkout@v4
         with:
           repository: RemakeLive/nnnoiseless
-          path: ../nnnoiseless
+          path: nnnoiseless
+          ref: bad86fadca64a56f58fc7e477eef49d81b0eee63
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
@@ -31,7 +34,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.forge/store
-          key: forge-store-${{ runner.os }}-${{ hashFiles('web/package-lock.json', '.github/workflows/web.yml') }}
+          key: forge-store-${{ runner.os }}-${{ hashFiles('nnnoiseless-apps/web/package-lock.json', 'nnnoiseless-apps/.github/workflows/web.yml') }}
           restore-keys: forge-store-${{ runner.os }}-
 
       - name: Install Forge
@@ -52,14 +55,14 @@ jobs:
         with:
           node-version: 22
           cache: npm
-          cache-dependency-path: web/package-lock.json
+          cache-dependency-path: nnnoiseless-apps/web/package-lock.json
 
       - name: Install web dependencies
-        working-directory: web
+        working-directory: nnnoiseless-apps/web
         run: npm install
 
       - name: Build WASM, TypeScript, and run smoke tests
-        working-directory: web
+        working-directory: nnnoiseless-apps/web
         shell: bash
         run: |
           if command -v forge >/dev/null 2>&1; then echo "CARGO=$(command -v forge)" >> "$GITHUB_ENV"; fi

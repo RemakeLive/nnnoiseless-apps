@@ -2,8 +2,10 @@ name: Engine release
 
 on:
   push:
+    branches: [main]
     tags:
       - 'engine-v*'
+  pull_request:
   workflow_dispatch:
     inputs:
       version:
@@ -16,14 +18,20 @@ permissions:
 jobs:
   package:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: nnnoiseless-apps
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: nnnoiseless-apps
 
       - name: Check out the nnnoiseless crate as a sibling
         uses: actions/checkout@v4
         with:
           repository: RemakeLive/nnnoiseless
-          path: ../nnnoiseless
+          path: nnnoiseless
+          ref: bad86fadca64a56f58fc7e477eef49d81b0eee63
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -38,9 +46,11 @@ jobs:
 
       - name: Resolve version
         id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
         run: |
-          if [ -n "${{ inputs.version }}" ]; then
-            echo "value=${{ inputs.version }}" >> "$GITHUB_OUTPUT"
+          if [ -n "$INPUT_VERSION" ]; then
+            echo "value=$INPUT_VERSION" >> "$GITHUB_OUTPUT"
           elif [ -n "${GITHUB_REF##refs/tags/engine-v}" ] && [ "${GITHUB_REF##refs/tags/engine-v}" != "$GITHUB_REF" ]; then
             echo "value=${GITHUB_REF##refs/tags/engine-v}" >> "$GITHUB_OUTPUT"
           else
@@ -74,6 +84,7 @@ jobs:
           cd "$WORK" && node smoke.mjs "$WORK"
 
       - name: Publish the GitHub release
+        if: github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/engine-v')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.value }}

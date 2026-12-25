@@ -16,14 +16,17 @@ jobs:
     timeout-minutes: 30
     defaults:
       run:
-        working-directory: gui
+        working-directory: nnnoiseless-apps/gui
     steps:
       - uses: actions/checkout@v4
+        with:
+          path: nnnoiseless-apps
       - name: Check out the nnnoiseless crate as a sibling
         uses: actions/checkout@v4
         with:
           repository: RemakeLive/nnnoiseless
-          path: ../nnnoiseless
+          path: nnnoiseless
+          ref: bad86fadca64a56f58fc7e477eef49d81b0eee63
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
