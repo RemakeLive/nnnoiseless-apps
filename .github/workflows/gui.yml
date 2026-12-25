@@ -21,12 +21,6 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: nnnoiseless-apps
-      - name: Check out the nnnoiseless crate as a sibling
-        uses: actions/checkout@v4
-        with:
-          repository: RemakeLive/nnnoiseless
-          path: nnnoiseless
-          ref: 20d949d6ea34a265ed72dc2f0b03970623849e4b
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy

@@ -5,8 +5,7 @@ edition = "2021"
 license = "MIT"
 
 [dependencies]
-# Local modular layout: crate repo is the sibling ../nnnoiseless. Drop `path` once published.
-nnnoiseless = { version = "0.2.0", path = "../../nnnoiseless", default-features = false, features = ["engine"] }
+nnnoiseless = { version = "0.2.0", git = "https://github.com/RemakeLive/nnnoiseless.git", rev = "20d949d6ea34a265ed72dc2f0b03970623849e4b", default-features = false, features = ["engine"] }
 anyhow = "1"
 hound = "3.5"
 pipewire = { version = "0.10.1", features = ["v0_3_49"] }

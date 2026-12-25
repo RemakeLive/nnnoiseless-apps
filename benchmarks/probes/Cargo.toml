@@ -15,7 +15,7 @@ name = "engine_bench"
 path = "engine_bench.rs"
 
 [dependencies]
-nnnoiseless = { version = "0.2.0", path = "../../../nnnoiseless", default-features = false, features = ["fastenhancer", "engine"] }
+nnnoiseless = { version = "0.2.0", git = "https://github.com/RemakeLive/nnnoiseless.git", rev = "20d949d6ea34a265ed72dc2f0b03970623849e4b", default-features = false, features = ["fastenhancer", "engine"] }
 sha2 = "0.10"
 
 [profile.release]

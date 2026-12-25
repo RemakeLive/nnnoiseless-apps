@@ -17,7 +17,7 @@ harness = false
 
 [dev-dependencies]
 criterion = { version = "0.5.1", default-features = false }
-nnnoiseless = { version = "0.2.0", path = "../../../nnnoiseless" }
+nnnoiseless = { version = "0.2.0", git = "https://github.com/RemakeLive/nnnoiseless.git", rev = "20d949d6ea34a265ed72dc2f0b03970623849e4b" }
 
 [profile.release]
 lto = "thin"

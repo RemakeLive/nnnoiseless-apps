@@ -2,8 +2,7 @@
 
 Web demo, desktop apps, and benchmarks for the `nnnoiseless` crate.
 Split out of the former monorepo; all components here consume the
-sibling `nnnoiseless` crate repo (`../nnnoiseless`) by version pin
-(plus a local `path` until the crate is published).
+Git revision pinned in the Cargo manifests.
 
 ## Layout
 
@@ -21,10 +20,10 @@ sibling `nnnoiseless` crate repo (`../nnnoiseless`) by version pin
 
 ## Build quick list
 
-Prerequisite: the crate repo checked out as `../nnnoiseless`.
+Cargo fetches the pinned crate automatically.
 
 ```sh
-# Web (builds three WASM variants from the sibling crate, then tests)
+# Web (builds three WASM variants from the pinned crate, then tests)
 cd web && npm install && npm run build
 
 # Engine npm tarball

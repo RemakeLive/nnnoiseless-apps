@@ -2016,6 +2016,7 @@ dependencies = [
 [[package]]
 name = "nnnoiseless"
 version = "0.2.0"
+source = "git+https://github.com/RemakeLive/nnnoiseless.git?rev=20d949d6ea34a265ed72dc2f0b03970623849e4b#20d949d6ea34a265ed72dc2f0b03970623849e4b"
 dependencies = [
  "ort",
  "realfft",
