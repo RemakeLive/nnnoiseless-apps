@@ -22,7 +22,7 @@ jobs:
         with:
           repository: RemakeLive/nnnoiseless
           path: nnnoiseless
-          ref: bad86fadca64a56f58fc7e477eef49d81b0eee63
+          ref: 14380eea86c9464e257b417fa8b5726d48b575c4
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
