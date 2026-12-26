@@ -87,7 +87,7 @@ fn load(name: &str) -> Result<Model> {
 
 // All live processing after the model runs at 48 kHz.
 const RAMP: usize = 240; // 5 ms to de-zipper slider changes
-const LOOKAHEAD: usize = 48; // 1 ms of additional live latency
+pub const LOOKAHEAD: usize = 48; // 1 ms of additional live latency
 const PEAK_WINDOW: usize = 480; // hold peaks for 10–20 ms across two windows
 const RELEASE_STEP: f32 = 1. / 4800.; // at most 100 ms back to unity
 
@@ -169,6 +169,16 @@ impl LiveGain {
     }
 }
 
+// Allow 24 dB of float headroom while rejecting non-finite or implausible
+// samples before they spread through the resampler or model state.
+pub fn sanitize(x: f32) -> f32 {
+    if x.abs() <= 16. {
+        x
+    } else {
+        0.
+    }
+}
+
 pub struct Pipeline {
     model: Model,
     converter: Option<Resampler>,
@@ -196,16 +206,11 @@ impl Pipeline {
     }
 
     pub fn push(&mut self, input: &[f32], last: bool, out: &mut Vec<f32>) -> Result<()> {
-        // Malformed floats poison RNNoise state or abort the student streams.
-        // Allow 24 dB of float headroom but reject implausible values before
-        // they can overflow inference or spread through the resampler's taps.
-        let valid = |x: &f32| x.abs() <= 16.;
-        let input = if input.iter().all(valid) {
+        let input = if input.iter().all(|&x| sanitize(x) == x) {
             input
         } else {
             self.repaired.clear();
-            self.repaired
-                .extend(input.iter().map(|x| if valid(x) { *x } else { 0. }));
+            self.repaired.extend(input.iter().copied().map(sanitize));
             &self.repaired
         };
         let audio = if let Some(r) = &mut self.converter {

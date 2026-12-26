@@ -93,6 +93,7 @@ struct Playback {
     drained: bool,
     gaps: usize,
     live: bool,
+    skip: usize,
     fade: Fade,
 }
 impl Playback {
@@ -102,16 +103,29 @@ impl Playback {
         self.quantum * 2 + 512
     }
 
+    fn connect_live(&mut self, backlog: usize) {
+        if !self.live {
+            self.live = true;
+            self.skip = backlog;
+        }
+    }
+
     fn push_live(&mut self, samples: &[f32]) {
         self.live = true;
-        self.queue.extend(samples);
+        let skip = self.skip.min(samples.len());
+        self.skip -= skip;
+        self.queue.extend(&samples[skip..]);
         self.trim_live();
     }
 
     fn trim_live(&mut self) {
         // A denoiser hop can straddle the start threshold. Keep room for
         // bursts and scheduling jitter instead of cutting the next syllable.
-        let limit = (self.prime_frames() * 2).max(2048);
+        let limit = if self.quantum == 0 {
+            12000 // Allow 250 ms until the first render tells us the quantum.
+        } else {
+            (self.prime_frames() * 2).max(2048)
+        };
         if self.queue.len() > limit {
             let excess = self.queue.len() - limit + Self::FADE;
             self.queue.drain(..excess);
@@ -755,16 +769,21 @@ pub fn live(
         if let Some((stream, pipeline)) = &mut capture {
             stream.endpoint.data.borrow_mut().audio.drain(&mut block);
             normalize_capture(&mut block, stream.capture_ports);
+            // Each virtual mic may connect at a different time. Skip older
+            // audio without resetting the model shared by existing clients.
+            let backlog = pipeline.backlog();
             pipeline.update(&block, &mut clean)?;
             if pipeline.take_dropped() {
                 feedback.overloaded.store(true, Ordering::Relaxed);
             }
-            if !clean.is_empty() {
-                level = peak(&clean);
-                for (index, source) in &sources {
-                    if source.stream.state() == StreamState::Streaming {
-                        source.data.borrow_mut().push_live(&clean);
-                    }
+            level = peak(&clean);
+            for (index, source) in &sources {
+                if source.stream.state() == StreamState::Streaming {
+                    let mut player = source.data.borrow_mut();
+                    player.connect_live(backlog);
+                    player.push_live(&clean);
+                }
+                if !clean.is_empty() {
                     feedback.mark_active(*index);
                 }
             }
@@ -1153,6 +1172,33 @@ mod tests {
         assert!((live[0] / reference[0] - 1.9952623).abs() < 1e-5);
         assert!((live[1] / reference[1] - 0.5011872).abs() < 1e-5);
         Ok(())
+    }
+
+    #[test]
+    fn late_microphone_skips_in_flight_audio_without_cutting_other_clients() -> Result<()> {
+        let mut processor = Processor::live("rnnoise", &Arc::new(Feedback::default()))?;
+        processor.submit(&[0.25; 960], false)?;
+        let mut existing = Playback::default();
+        existing.connect_live(0);
+        let mut late = Playback::default();
+        late.connect_live(processor.backlog());
+        for p in [&mut existing, &mut late] {
+            p.push_live(&[0.25; 960]);
+            p.connect_live(0);
+            p.push_live(&[0.25; 48]);
+            p.push_live(&[0.5; 480]);
+        }
+        assert_eq!(existing.queue.len(), 1488);
+        assert_eq!(late.queue, [0.5; 480]);
+        Ok(())
+    }
+
+    #[test]
+    fn large_first_quantum_survives_before_first_render() {
+        let mut p = Playback::default();
+        p.push_live(&[0.125; 4096]);
+        p.render(&mut [0; 4096 * 4]);
+        assert_eq!(p.queue.len(), 4096);
     }
 
     #[test]

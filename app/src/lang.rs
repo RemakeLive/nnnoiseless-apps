@@ -26,7 +26,7 @@ pub fn tr(key: &'static str) -> &'static str {
         ),
         "peak" => ("Pico de salida", "Output peak"),
         "refresh" => ("Actualizar lista", "Refresh devices"),
-        "overload" => ("Sobrecarga. Prueba RNNoise", "Overload. Try RNNoise"),
+        "overload" => ("Sobrecarga de audio", "Audio overload"),
         "limiting" => ("Limitando picos", "Limiting peaks"),
         "feedback_loop" => (
             "El audio vuelve a un dispositivo virtual de denoise-tray. Elige otro dispositivo.",

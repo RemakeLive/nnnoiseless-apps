@@ -426,6 +426,16 @@ fn peak_db(peak: f32) -> f32 {
     (20. * peak.log10()).clamp(FLOOR_DB, 0.)
 }
 
+fn peak_label(db: f32, level: f32) -> String {
+    if db > FLOOR_DB {
+        format!("{db:.1} dBFS")
+    } else if level > 0. {
+        "≤ −60 dBFS".into()
+    } else {
+        "−∞ dBFS".into()
+    }
+}
+
 fn caption(x: i32, y: i32, w: i32, label: &'static str) -> Frame {
     let mut text = Frame::new(x, y, w, 24, label);
     text.set_align(Align::Inside | Align::Left);
@@ -527,7 +537,7 @@ pub fn run() -> Result<()> {
         changed.send(());
     });
     scale(251, &["−6", "−3", "0", "+3", "+6"]);
-    let mut peak_label = caption(44, 292, 180, tr("peak"));
+    let mut peak_caption = caption(44, 292, 180, tr("peak"));
     let mut limiting = caption(244, 292, 300, tr("limiting"));
     limiting.set_align(Align::Inside | Align::Right);
     limiting.hide();
@@ -643,17 +653,23 @@ pub fn run() -> Result<()> {
     let mut feedback: Option<Arc<Feedback>> = None;
     let mut previous = (String::new(), 0);
     let mut display_db = FLOOR_DB;
+    let mut below_floor = false;
     let mut limited_until = Instant::now();
     let mut overload_until = Instant::now();
     let mut save_at = None;
     let poll = Duration::from_millis(50);
     let mut next_poll = Instant::now() + poll;
     loop {
-        app::wait_for(
+        if let Err(e) = app::wait_for(
             next_poll
                 .saturating_duration_since(Instant::now())
                 .as_secs_f64(),
-        )?;
+        ) {
+            if save_at.is_some() {
+                config.save();
+            }
+            return Err(e.into());
+        }
         let mut rebuild = false;
         if let Ok(result) = scans.try_recv() {
             refresh.activate();
@@ -701,7 +717,7 @@ pub fn run() -> Result<()> {
                 model_label.set_label(tr("model"));
                 gain_label.set_label(tr("gain"));
                 gain.set_tooltip(tr("gain_hint"));
-                peak_label.set_label(tr("peak"));
+                peak_caption.set_label(tr("peak"));
                 limiting.set_label(tr("limiting"));
                 reset.set_label(tr("reset_gain"));
                 toggle.set_label(tr(if toggle.value() { "stop" } else { "start" }));
@@ -841,13 +857,11 @@ pub fn run() -> Result<()> {
             let level = feedback.as_ref().map_or(0., |f| f.take_level());
             // Immediate attack and 24 dB/s decay at the 50 ms poll interval.
             display_db = peak_db(level).max(display_db - 1.2);
-            if meter.value() != f64::from(display_db) {
+            let quiet = display_db <= FLOOR_DB && level > 0.;
+            if meter.value() != f64::from(display_db) || quiet != below_floor {
+                below_floor = quiet;
                 meter.set_value(display_db.into());
-                if display_db <= FLOOR_DB {
-                    peak_value.set_label("−∞ dBFS");
-                } else {
-                    peak_value.set_label(&format!("{display_db:.1} dBFS"));
-                }
+                peak_value.set_label(&peak_label(display_db, level));
             }
             if feedback.as_ref().is_some_and(|f| f.take_limited()) {
                 limited_until = Instant::now() + Duration::from_millis(750);
@@ -905,6 +919,8 @@ mod tests {
     #[test]
     fn meter_uses_full_scale_and_shows_gain_changes() {
         assert_eq!(peak_db(0.), FLOOR_DB);
+        assert_eq!(peak_label(peak_db(0.), 0.), "−∞ dBFS");
+        assert_eq!(peak_label(peak_db(0.0004), 0.0004), "≤ −60 dBFS");
         assert_eq!(peak_db(1.), 0.);
         assert_eq!(peak_db(2.), 0.);
         for gain in [-6., 0., 6.] {
