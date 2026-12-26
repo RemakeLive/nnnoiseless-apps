@@ -424,7 +424,6 @@ struct Hardware<'a> {
     capture_ports: usize,
     waiting: Option<Instant>,
     retry_after: Option<Instant>,
-    started: bool,
 }
 
 impl<'a> Hardware<'a> {
@@ -515,7 +514,6 @@ impl<'a> Hardware<'a> {
             links: BTreeMap::new(),
             waiting: None,
             retry_after: None,
-            started: false,
         })
     }
 
@@ -554,7 +552,6 @@ impl<'a> Hardware<'a> {
         ensure!(!state.invalid, "{}", tr("format"));
         // A session manager can leave a stream paused without a link or error.
         if stream.state() == StreamState::Streaming && state.configured {
-            self.started = true;
             self.waiting = None;
         } else {
             let elapsed = self.waiting.get_or_insert_with(Instant::now).elapsed();
@@ -664,25 +661,11 @@ pub fn live(
     ensure!(!devices.is_empty(), tr("empty"));
     let session = Session::new()?;
     let core = &session.core;
-    let mut capture = if devices.iter().any(|d| matches!(d.kind, Kind::Mic)) {
-        match Hardware::open(&session, Direction::Input, input.as_deref()) {
-            Ok(stream) => Some((stream, Processor::live(model, &feedback)?)),
-            Err(e) if devices.iter().any(|d| matches!(d.kind, Kind::Sink(_))) => {
-                let message = format!("{}\n{e:#}", tr("mic_fallback"));
-                eprintln!("{message}");
-                feedback.report_error(message);
-                None
-            }
-            Err(e) => return Err(e),
-        }
-    } else {
-        None
-    };
+    let mut capture: Option<(Hardware<'_>, Processor)> = None;
     let mut sources = Vec::new();
     let mut sinks = Vec::new();
     for VirtualDevice { slot, name, kind } in devices {
         match kind {
-            Kind::Mic if capture.is_none() => continue,
             Kind::Mic => {
                 let id = format!("denoise-tray.mic{slot}");
                 sources.push((slot - 1, named_microphone(core, LIVE_LATENCY, &id, &name)?));
@@ -724,20 +707,39 @@ pub fn live(
     }
     while !stop.load(Ordering::Acquire) {
         session.iterate(PERIOD)?;
-        if let Some((stream, _)) = &mut capture {
-            if let Err(e) = stream.check(&session) {
-                if stream.started || sinks.is_empty() {
+        let mut demand = false;
+        for (index, source) in &sources {
+            check_registration(&source.stream, registration)?;
+            if source.stream.state() == StreamState::Streaming {
+                demand = true;
+            } else {
+                feedback.clear_activity(*index);
+            }
+        }
+
+        // Publishing a virtual source must not keep the physical mic open.
+        // Drop the worker too, so a new call starts without buffered speech.
+        if !demand {
+            capture = None;
+        } else {
+            let status = match &mut capture {
+                Some((stream, _)) => stream.check(&session),
+                None => Hardware::open(&session, Direction::Input, input.as_deref())
+                    .and_then(|stream| Ok((stream, Processor::live(model, &feedback)?)))
+                    .map(|pair| capture = Some(pair)),
+            };
+            if let Err(e) = status {
+                if sinks.is_empty() {
                     return Err(e.context(tr("mic")));
                 }
                 feedback.report_error(format!("{}\n{e:#}", tr("mic_fallback")));
                 capture = None;
-                sources.clear();
+                for (index, _) in sources.drain(..) {
+                    feedback.clear_activity(index);
+                }
             }
         }
         let mut level = 0f32;
-        for (_, source) in &sources {
-            check_registration(&source.stream, registration)?;
-        }
         // The sink runs even when no microphone samples are available.
         for (index, sink, pipeline, monitor) in &mut sinks {
             check_registration(&sink.stream, registration)?;
@@ -782,9 +784,9 @@ pub fn live(
                     let mut player = source.data.borrow_mut();
                     player.connect_live(backlog);
                     player.push_live(&clean);
-                }
-                if !clean.is_empty() {
-                    feedback.mark_active(*index);
+                    if !clean.is_empty() {
+                        feedback.mark_active(*index);
+                    }
                 }
             }
         }
@@ -1352,5 +1354,95 @@ mod tests {
         probe.receive(&SYNC)?;
         assert!(probe.receive(&[0.; 480]).is_err());
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod demand_test {
+    use super::*;
+
+    /// Run against a private daemon without a session manager. Both ends are synthetic.
+    #[test]
+    #[ignore = "requires isolated PipeWire daemon and pw-link"]
+    fn last_listener_releases_capture_and_can_reconnect() -> Result<()> {
+        ensure!(
+            std::env::var("PIPEWIRE_REMOTE").as_deref() == Ok("denoise-test"),
+            "use an isolated daemon"
+        );
+        let session = Session::new()?;
+        let input = named_microphone(&session.core, LIVE_LATENCY, "test.input", "Test Input")?;
+        let output = named_sink(
+            &session.core,
+            LIVE_LATENCY,
+            "test.listener",
+            "Test Listener",
+        )?;
+        let wait = |condition: &dyn Fn() -> bool| -> Result<()> {
+            let start = Instant::now();
+            while !condition() {
+                ensure!(
+                    start.elapsed() < Duration::from_secs(5),
+                    "state change timed out"
+                );
+                session.iterate(PERIOD)?;
+            }
+            Ok(())
+        };
+        wait(&|| {
+            input.stream.state() == StreamState::Paused
+                && output.stream.state() == StreamState::Paused
+        })?;
+        let stop = Stop::default();
+        let flag = stop.clone();
+        let worker = std::thread::spawn(move || {
+            live(
+                Some("test.input".into()),
+                vec![VirtualDevice {
+                    slot: 1,
+                    name: "Test Microphone".into(),
+                    kind: Kind::Mic,
+                }],
+                "rnnoise",
+                flag,
+                Arc::new(Feedback::default()),
+            )
+        });
+        let ports = |direction: &str, prefix: &str| -> Option<String> {
+            let result = std::process::Command::new("pw-link")
+                .arg(direction)
+                .output()
+                .ok()?;
+            String::from_utf8(result.stdout)
+                .ok()?
+                .lines()
+                .find(|s| s.starts_with(prefix))
+                .map(str::to_owned)
+        };
+        let check = || -> Result<()> {
+            wait(&|| ports("-o", "denoise-tray.mic1:").is_some())?;
+            let source = ports("-o", "denoise-tray.mic1:").context("missing source")?;
+            let listener = ports("-i", "test.listener:").context("missing listener")?;
+            assert_eq!(input.stream.state(), StreamState::Paused);
+            for _ in 0..2 {
+                for (disconnect, state) in
+                    [(false, StreamState::Streaming), (true, StreamState::Paused)]
+                {
+                    let mut command = std::process::Command::new("pw-link");
+                    if disconnect {
+                        command.arg("-d");
+                    }
+                    ensure!(
+                        command.args([&source, &listener]).status()?.success(),
+                        "pw-link failed"
+                    );
+                    wait(&|| input.stream.state() == state)?;
+                }
+            }
+            Ok(())
+        };
+        let result = check();
+        stop.store(true, Ordering::Release);
+        worker.join().unwrap()?;
+        result
     }
 }

@@ -63,8 +63,8 @@ pub fn tr(key: &'static str) -> &'static str {
             "No microphone is available.",
         ),
         "mic_fallback" => (
-            "No se pudo abrir el micrófono. Las salidas seguirán funcionando.",
-            "Could not open the microphone. Outputs will keep running.",
+            "El micrófono no está disponible. Las salidas seguirán funcionando.",
+            "Microphone unavailable. Outputs will keep running.",
         ),
         "no_output" => ("No hay salida disponible.", "No output is available."),
         "audio" => ("Error de audio", "Audio error"),
