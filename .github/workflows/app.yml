@@ -33,3 +33,13 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --locked --release --all-targets -- -D warnings
       - run: cargo test --locked --release
+      - name: Build and verify the Linux package
+        run: |
+          cargo build --locked --release --bin denoise-tray
+          bash package-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: denoise-tray-linux-x86_64
+          path: app/target/package-linux/*
+          if-no-files-found: error
+          retention-days: 14
