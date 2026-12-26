@@ -8,7 +8,7 @@ use pw::spa::{
 };
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     rc::{Rc, Weak},
     sync::{
         atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
@@ -22,9 +22,13 @@ pub fn trace_enabled() -> bool {
 }
 
 pub type Stop = Arc<AtomicBool>;
+pub const MAX_GAIN_DB: f32 = 6.;
+const VIRTUAL_PREFIX: &str = "denoise-tray.";
 
 pub struct Feedback {
-    pub level: AtomicU32,
+    level: AtomicU32,
+    limited: AtomicBool,
+    pub overloaded: AtomicBool,
     gain: AtomicU32,
     epoch: Instant,
     activity: [AtomicU64; 6],
@@ -35,6 +39,8 @@ impl Default for Feedback {
     fn default() -> Self {
         Self {
             level: AtomicU32::new(0),
+            limited: AtomicBool::new(false),
+            overloaded: AtomicBool::new(false),
             gain: AtomicU32::new(1f32.to_bits()),
             epoch: Instant::now(),
             activity: Default::default(),
@@ -45,17 +51,32 @@ impl Default for Feedback {
 
 impl Feedback {
     pub fn set_gain(&self, db: f32) {
-        let linear = if db == 0. { 1. } else { 10f32.powf(db / 20.) };
+        let linear = if db.is_finite() {
+            10f32.powf(db.clamp(-MAX_GAIN_DB, MAX_GAIN_DB) / 20.)
+        } else {
+            1.
+        };
         self.gain.store(linear.to_bits(), Ordering::Relaxed);
     }
 
-    pub fn apply_gain(&self, samples: &mut [f32]) {
-        let gain = f32::from_bits(self.gain.load(Ordering::Relaxed));
-        // Stay bit-transparent at exactly 0 dB and do not clamp here: the
-        // denoiser output is unclipped by design, and the hardware render
-        // path already clamps when encoding to the device.
-        for sample in samples {
-            *sample *= gain;
+    pub fn gain(&self) -> f32 {
+        f32::from_bits(self.gain.load(Ordering::Relaxed))
+    }
+
+    pub fn mark_limited(&self) {
+        self.limited.store(true, Ordering::Relaxed);
+    }
+
+    pub fn take_limited(&self) -> bool {
+        self.limited.swap(false, Ordering::Relaxed)
+    }
+
+    pub fn record_level(&self, peak: f32) {
+        // Positive finite floats have the same order as their bit patterns.
+        // Keep the loudest block from any output until the next UI poll.
+        if peak.is_finite() && peak > 0. {
+            self.level
+                .fetch_max(peak.min(1.).to_bits(), Ordering::Relaxed);
         }
     }
 
@@ -106,7 +127,7 @@ impl Node {
         };
         // Registry ids and object serials change when hardware is reconnected.
         let name = get("node.name")?;
-        if name.is_empty() || name.starts_with("denoise-tray.") || name.contains(['\n', '\r']) {
+        if name.is_empty() || name.starts_with(VIRTUAL_PREFIX) || name.contains(['\n', '\r']) {
             return None;
         }
         let label = ["node.description", "node.nick"]
@@ -136,6 +157,9 @@ fn find_target(nodes: &Nodes, name: &str, input: bool) -> Option<Weak<Node>> {
 
 #[derive(Default)]
 struct Routes {
+    // Our virtual devices are hidden from the selector, but a session manager
+    // or external patchbay can still connect a stream back to one of them.
+    virtual_devices: BTreeSet<u32>,
     // Global port ID -> (node ID, input port)
     ports: BTreeMap<u32, (u32, bool)>,
     // Global link ID -> (output port ID, input port ID)
@@ -143,6 +167,35 @@ struct Routes {
 }
 
 impl Routes {
+    fn remove(&mut self, id: u32) {
+        self.virtual_devices.remove(&id);
+        self.links.remove(&id);
+        if self.ports.remove(&id).is_some() {
+            // A port ID can be recycled before a link removal is observed.
+            self.links.retain(|_, (from, to)| *from != id && *to != id);
+        }
+    }
+
+    fn check_route(&self, stream: u32, direction: Direction) -> Result<usize> {
+        let capture = direction == Direction::Input;
+        let mut count = 0;
+        for &(from, to) in self.links.values() {
+            let (local, remote) = if capture { (to, from) } else { (from, to) };
+            if self.ports.get(&local) != Some(&(stream, capture)) {
+                continue;
+            }
+            if let Some(&(node, _)) = self.ports.get(&remote) {
+                ensure!(
+                    !self.virtual_devices.contains(&node),
+                    "{}",
+                    tr("feedback_loop")
+                );
+                count += 1;
+            }
+        }
+        Ok(count)
+    }
+
     fn ports_for(&self, stream: u32, target: u32, capture: bool) -> Vec<(u32, u32)> {
         let Some((&local, _)) = self.ports.iter().find(|&(_, &p)| p == (stream, capture)) else {
             return Vec::new();
@@ -197,7 +250,16 @@ impl Session {
                 let id = |key| props.get(key)?.parse::<u32>().ok();
                 match global.type_ {
                     ObjectType::Node => {
-                        if let Some(node) = Node::parse(|k| props.get(k)) {
+                        if props
+                            .get("node.name")
+                            .is_some_and(|n| n.starts_with(VIRTUAL_PREFIX))
+                            && matches!(
+                                props.get("media.class"),
+                                Some("Audio/Source" | "Audio/Sink")
+                            )
+                        {
+                            added_routes.borrow_mut().virtual_devices.insert(global.id);
+                        } else if let Some(node) = Node::parse(|k| props.get(k)) {
                             added.borrow_mut().insert(global.id, Rc::new(node));
                         }
                     }
@@ -233,9 +295,7 @@ impl Session {
             })
             .global_remove(move |id| {
                 removed.borrow_mut().remove(&id);
-                let mut routes = removed_routes.borrow_mut();
-                routes.ports.remove(&id);
-                routes.links.remove(&id);
+                removed_routes.borrow_mut().remove(id);
             })
             .register();
         let done = Rc::new(Cell::new(false));
@@ -310,6 +370,10 @@ impl Session {
         self.routes.borrow().ports_for(stream, id, node.input)
     }
 
+    pub fn check_route(&self, stream: u32, direction: Direction) -> Result<usize> {
+        self.routes.borrow().check_route(stream, direction)
+    }
+
     pub fn target(&self, name: &str, input: bool) -> Result<Weak<Node>> {
         find_target(&self.nodes.borrow(), name, input).with_context(|| {
             format!(
@@ -317,6 +381,34 @@ impl Session {
                 tr(if input { "no_input" } else { "no_output" })
             )
         })
+    }
+}
+
+// Bridge hard edits in a live stream without changing steady-state samples
+// or adding latency. If the quantum is short, continue across callbacks.
+#[derive(Default)]
+pub struct Fade {
+    last: f32,
+    start: f32,
+    remaining: usize,
+    length: usize,
+}
+
+impl Fade {
+    pub fn discontinuity(&mut self, frames: usize) {
+        self.start = self.last;
+        self.length = frames;
+        self.remaining = frames;
+    }
+
+    pub fn process(&mut self, mut sample: f32) -> f32 {
+        if self.remaining > 0 {
+            self.remaining -= 1;
+            let mix = self.remaining as f32 / self.length as f32;
+            sample += (self.start - sample) * mix;
+        }
+        self.last = sample;
+        sample
     }
 }
 
@@ -330,6 +422,8 @@ pub struct AudioQueue {
     pub stats: QueueStats,
     limit: usize,
     headroom: usize,
+    hop: usize,
+    fade: Fade,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -368,6 +462,12 @@ impl AudioQueue {
         *self = Self {
             converter: (from != to).then(|| Resampler::new(from as f64, to as f64, 1)),
             limit: (to as usize / 4).max(4096),
+            hop: (512 * u64::from(to)).div_ceil(48000) as usize,
+            headroom: if direction == Direction::Output {
+                to.div_ceil(1000) as usize // 1 ms at the playback rate
+            } else {
+                0
+            },
             ..Self::default()
         };
         Ok(())
@@ -394,6 +494,9 @@ impl AudioQueue {
             self.queue.drain(..excess);
             self.stats.drops += 1;
             self.stats.dropped += excess as u64;
+            if self.stats.primed {
+                self.fade.discontinuity(self.headroom);
+            }
         }
     }
 
@@ -409,9 +512,8 @@ impl AudioQueue {
         }
         // Leave a quantum or a full denoiser hop of slack after starting.
         // Even large graph quanta must fit twice within the playback limit.
-        let prime = frames.len() + frames.len().max(512);
-        self.limit = (2 * prime).max(2048);
-        self.headroom = 48; // 1 ms at 48 kHz
+        let prime = frames.len() + frames.len().max(self.hop);
+        self.limit = (2 * prime).max(4 * self.hop);
         self.trim(); // The quantum may have shrunk since the last send.
         let ready = self.stats.primed || self.queue.len() >= prime;
         let n = if ready {
@@ -420,16 +522,30 @@ impl AudioQueue {
             0
         };
         let primed = ready && n == frames.len();
+        let underrun = self.stats.primed && !primed;
         if primed != self.stats.primed {
+            if primed && self.stats.transitions > 0 {
+                self.fade.discontinuity(self.headroom);
+            }
             self.stats.transitions += 1;
             self.stats.primed = primed;
         }
         self.stats.rendered += n as u64;
         let (audio, silence) = frames.split_at_mut(n);
         for (frame, sample) in audio.iter_mut().zip(self.queue.drain(..n)) {
-            *frame = sample.clamp(-1., 1.).to_le_bytes();
+            let sample = if sample.is_finite() {
+                sample.clamp(-1., 1.)
+            } else {
+                0.
+            };
+            *frame = self.fade.process(sample).to_le_bytes();
         }
-        silence.fill([0; 4]);
+        if underrun {
+            self.fade.discontinuity(self.headroom);
+        }
+        for frame in silence {
+            *frame = self.fade.process(0.).to_le_bytes();
+        }
     }
 }
 
@@ -489,14 +605,68 @@ mod tests {
     }
 
     #[test]
+    fn route_count_tracks_capture_links_and_port_reuse() {
+        let mut routes = Routes::default();
+        routes.ports.extend([
+            (10, (1, false)),
+            (11, (1, false)),
+            (20, (2, true)),
+            (30, (3, true)),
+        ]);
+        routes
+            .links
+            .extend([(40, (10, 20)), (41, (11, 20)), (42, (10, 30))]);
+        let channels = |r: &Routes| r.check_route(2, Direction::Input).unwrap();
+        assert_eq!(channels(&routes), 2);
+        routes.remove(11);
+        routes.ports.insert(11, (4, false));
+        assert_eq!(channels(&routes), 1);
+        routes.remove(40);
+        assert_eq!(channels(&routes), 0);
+    }
+
+    #[test]
+    fn automatic_links_cannot_feed_back_through_virtual_nodes() {
+        let mut routes = Routes::default();
+        routes.virtual_devices.extend([1, 3]);
+        routes.ports.extend([
+            (10, (1, false)), // virtual mic
+            (20, (2, true)),  // hardware capture stream
+            (30, (3, true)),  // virtual sink
+            (40, (4, false)), // monitor stream
+        ]);
+        routes.links.extend([(50, (10, 20)), (51, (40, 30))]);
+        assert!(routes.check_route(2, Direction::Input).is_err());
+        assert!(routes.check_route(4, Direction::Output).is_err());
+        routes.remove(50);
+        assert_eq!(routes.check_route(2, Direction::Input).unwrap(), 0);
+        assert!(routes.check_route(4, Direction::Output).is_err());
+        routes.remove(3);
+        routes.remove(30);
+        routes.ports.insert(30, (3, true));
+        routes.links.insert(52, (40, 30));
+        assert_eq!(routes.check_route(4, Direction::Output).unwrap(), 1);
+    }
+
+    #[test]
     fn feedback_is_consumed_once() {
         let feedback = Feedback::default();
         feedback.report_error(tr("mic_fallback").into());
-        feedback.level.store(0.25f32.to_bits(), Ordering::Relaxed);
+        feedback.record_level(0.25);
+        feedback.record_level(0.1);
+        feedback.record_level(-0.);
+        feedback.record_level(-0.5);
+        feedback.record_level(f32::NAN);
+        feedback.record_level(f32::INFINITY);
+        feedback.mark_limited();
         assert_eq!(feedback.take_error().as_deref(), Some(tr("mic_fallback")));
         assert_eq!(feedback.take_error(), None);
         assert_eq!(feedback.take_level(), 0.25);
         assert_eq!(feedback.take_level(), 0.);
+        assert!(feedback.take_limited());
+        assert!(!feedback.take_limited());
+        feedback.record_level(1.1);
+        assert_eq!(feedback.take_level(), 1.);
     }
 
     #[test]
@@ -623,6 +793,56 @@ mod tests {
     }
 
     #[test]
+    fn monitor_keeps_a_full_model_hop_at_high_device_rates() {
+        let mut q = AudioQueue::default();
+        q.configure(&format(192000), Direction::Output).unwrap();
+        let mut buf = [0; 4 * 128];
+        // One 512-sample hop at 48 kHz spans 16 device callbacks at 192 kHz.
+        // The resampler retains a few samples, so the first hop can't safely
+        // start playback on its own.
+        for _ in 0..8 {
+            q.send(&[0.25; 512]);
+            for _ in 0..16 {
+                q.render(&mut buf);
+            }
+        }
+        assert_eq!(q.stats.transitions, 1);
+        assert_eq!(q.stats.rendered, 7 * 2048);
+        assert_eq!(q.stats.drops, 0);
+    }
+
+    #[test]
+    fn monitor_smooths_starvation_recovery_and_drops_across_short_callbacks() {
+        let mut q = AudioQueue::default();
+        q.configure(&format(48000), Direction::Output).unwrap();
+        q.send(&[0.75; 1024]);
+        q.render(&mut [0; 4 * 512]);
+        q.render(&mut [0; 4 * 512]);
+
+        let transition = |q: &mut AudioQueue, from: f32, to: f32| {
+            let mut buf = [0; 4 * 48];
+            for part in buf.chunks_mut(4 * 24) {
+                q.render(part);
+            }
+            let mut previous = from;
+            for frame in buf.as_chunks::<4>().0 {
+                let sample = f32::from_le_bytes(*frame);
+                assert!((sample - previous).abs() <= 0.032);
+                previous = sample;
+            }
+            assert_eq!(previous, to);
+        };
+        transition(&mut q, 0.75, 0.);
+        assert_eq!(q.stats.rendered, 1024);
+        q.send(&[-0.75; 1024]);
+        transition(&mut q, 0., -0.75);
+        q.send(&[0.75; 2048]);
+        transition(&mut q, -0.75, 0.75);
+        assert_eq!(q.stats.drops, 1);
+        assert_eq!(q.stats.transitions, 3);
+    }
+
+    #[test]
     fn monitor_can_prime_above_the_initial_queue_limit() {
         let mut q = AudioQueue::default();
         q.configure(&format(48000), Direction::Output).unwrap();
@@ -655,24 +875,19 @@ mod tests {
     }
 
     #[test]
-    fn live_gain_scales_unclipped_and_returns_to_exact_unity() {
+    fn live_gain_is_bounded_and_converts_db_to_linear_amplitude() {
         let feedback = Feedback::default();
-        let original = [0.1234567, -0.8, 0.8];
-        let mut samples = original;
-        feedback.apply_gain(&mut samples);
-        assert_eq!(samples, original);
-        feedback.set_gain(6.);
-        feedback.apply_gain(&mut samples);
-        assert!((samples[0] - original[0] * 1.9952623).abs() < 1e-6);
-        // Over-scale peaks pass through: only the hardware render path clips.
-        assert_eq!(samples[1..], [-0.8 * 1.9952623, 0.8 * 1.9952623]);
-        feedback.set_gain(-6.);
-        feedback.apply_gain(&mut samples);
-        assert!((samples[2] - 0.8).abs() < 1e-5);
-        feedback.set_gain(0.);
-        samples = original;
-        feedback.apply_gain(&mut samples);
-        assert_eq!(samples, original);
+        assert_eq!(feedback.gain(), 1.);
+        for db in [6., 12.] {
+            feedback.set_gain(db);
+            assert!((feedback.gain() - 1.9952623).abs() < 1e-6);
+            feedback.set_gain(-db);
+            assert!((feedback.gain() - 0.5011872).abs() < 1e-6);
+        }
+        for db in [0., f32::NAN, f32::INFINITY, f32::NEG_INFINITY] {
+            feedback.set_gain(db);
+            assert_eq!(feedback.gain(), 1.);
+        }
     }
 
     #[test]

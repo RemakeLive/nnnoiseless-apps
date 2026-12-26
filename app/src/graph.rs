@@ -1,7 +1,8 @@
 use crate::{
-    devices::{trace_enabled, AudioQueue, Feedback, Node, QueueStats, Session, Stop},
+    devices::{trace_enabled, AudioQueue, Fade, Feedback, Node, QueueStats, Session, Stop},
     dsp::Pipeline,
     lang::tr,
+    processor::Processor,
     Audio,
 };
 use anyhow::{bail, ensure, Context, Result};
@@ -28,7 +29,7 @@ const NAME: &str = "denoise-tray.source";
 const SINK: &str = "denoise-tray.sink";
 const PORTS: &str = "{ mode = dsp monitor = false position = preserve }";
 const LIVE_LATENCY: &str = "480/48000";
-// Leave time for both denoisers on the main loop during verification.
+// Use a larger graph quantum for duplex verification.
 const TEST_LATENCY: &str = "2048/48000";
 const PERIOD: Duration = Duration::from_millis(2);
 // Test only. Identify the first payload sample even if the recorder got
@@ -91,19 +92,72 @@ struct Playback {
     started: bool,
     drained: bool,
     gaps: usize,
+    live: bool,
+    skip: usize,
+    fade: Fade,
 }
 impl Playback {
+    const FADE: usize = 48; // 1 ms at 48 kHz
+
+    fn prime_frames(&self) -> usize {
+        self.quantum * 2 + 512
+    }
+
+    fn connect_live(&mut self, backlog: usize) {
+        if !self.live {
+            self.live = true;
+            self.skip = backlog;
+        }
+    }
+
+    fn push_live(&mut self, samples: &[f32]) {
+        self.live = true;
+        let skip = self.skip.min(samples.len());
+        self.skip -= skip;
+        self.queue.extend(&samples[skip..]);
+        self.trim_live();
+    }
+
+    fn trim_live(&mut self) {
+        // A denoiser hop can straddle the start threshold. Keep room for
+        // bursts and scheduling jitter instead of cutting the next syllable.
+        let limit = if self.quantum == 0 {
+            12000 // Allow 250 ms until the first render tells us the quantum.
+        } else {
+            (self.prime_frames() * 2).max(2048)
+        };
+        if self.queue.len() > limit {
+            let excess = self.queue.len() - limit + Self::FADE;
+            self.queue.drain(..excess);
+            if self.started {
+                self.fade.discontinuity(Self::FADE);
+            }
+        }
+    }
+
     fn render(&mut self, bytes: &mut [u8]) {
         self.quantum = bytes.len() / 4;
+        if self.quantum == 0 {
+            return;
+        }
+        if self.live {
+            self.trim_live(); // A smaller negotiated quantum reduces the limit.
+        }
         self.clock += self.quantum;
         // Prime on two quanta plus margin so a slow scheduling period right
         // after start does not immediately re-underrun the stream.
-        if !self.started && (self.queue.len() >= self.quantum * 2 + 512 || self.drained) {
+        if !self.started && (self.queue.len() >= self.prime_frames() || self.drained) {
             self.started = true;
+            if self.live && self.gaps > 0 {
+                self.fade.discontinuity(Self::FADE);
+            }
         }
         if self.started && self.queue.len() < self.quantum && !self.drained {
             self.gaps += 1;
             self.started = false;
+            if self.live {
+                self.fade.discontinuity(Self::FADE);
+            }
         }
         for frame in bytes.as_chunks_mut::<4>().0 {
             let x = if self.started {
@@ -111,7 +165,7 @@ impl Playback {
             } else {
                 0.
             };
-            frame.copy_from_slice(&x.to_le_bytes());
+            frame.copy_from_slice(&self.fade.process(x).to_le_bytes());
         }
     }
 }
@@ -170,24 +224,68 @@ fn write_audio(s: &Stream, render: impl FnOnce(&mut [u8])) {
     *chunk.stride_mut() = 4;
     *chunk.size_mut() = (4 * n) as u32;
 }
-fn read_audio(s: &Stream, append: impl FnOnce(&[u8])) {
+fn read_audio(s: &Stream, append: impl FnMut(&[u8])) {
     let Some(mut buf) = s.dequeue_buffer() else {
         return;
     };
     let Some(d) = buf.datas_mut().first_mut() else {
         return;
     };
-    let start = d.chunk().offset() as usize;
-    let end = start.saturating_add(d.chunk().size() as usize);
-    if let Some(bytes) = d.data().and_then(|b| b.get(start..end)) {
-        append(bytes);
+    let chunk = d.chunk();
+    let offset = chunk.offset() as usize;
+    let size = chunk.size() as usize;
+    let flags = chunk.flags().bits() as u32;
+    if let Some(bytes) = d.data() {
+        read_chunk(bytes, offset, size, flags, append);
+    }
+}
+
+// SPA offsets wrap modulo maxsize. Deliver complete mono F32 frames, even
+// when a sample crosses the end of the mapping, without allocating a copy.
+fn read_chunk(bytes: &[u8], offset: usize, size: usize, flags: u32, mut append: impl FnMut(&[u8])) {
+    let size = size.min(bytes.len()) / 4 * 4;
+    if size == 0 {
+        return;
+    }
+    if flags & (spa::sys::SPA_CHUNK_FLAG_EMPTY | spa::sys::SPA_CHUNK_FLAG_CORRUPTED) != 0 {
+        // Preserve the clock but never feed stale or damaged bytes to a model.
+        const SILENCE: [u8; 4096] = [0; 4096];
+        for chunk in bytes[..size].chunks(SILENCE.len()) {
+            append(&SILENCE[..chunk.len()]);
+        }
+        return;
+    }
+    let tail = &bytes[offset % bytes.len()..];
+    let first = size.min(tail.len()) / 4 * 4;
+    if first > 0 {
+        append(&tail[..first]);
+    }
+    if size > first {
+        let mut head = &bytes[..size - tail.len()];
+        let split = tail.len() - first;
+        if split > 0 {
+            let mut sample = [0; 4];
+            sample[..split].copy_from_slice(&tail[first..]);
+            sample[split..].copy_from_slice(&head[..4 - split]);
+            append(&sample);
+            head = &head[4 - split..];
+        }
+        if !head.is_empty() {
+            append(head);
+        }
     }
 }
 fn playback(stream: StreamBox<'_>) -> Result<Endpoint<'_, Playback>> {
     let play = Rc::new(RefCell::new(Playback::default()));
     let listener = stream
         .add_local_listener_with_user_data(play.clone())
-        .state_changed(trace_state)
+        .state_changed(|s, data, old, new| {
+            if new != StreamState::Streaming && data.borrow().live {
+                // Don't replay speech from before a client disconnected.
+                *data.borrow_mut() = Playback::default();
+            }
+            trace_state(s, data, old, new);
+        })
         .process(|s, state| {
             write_audio(s, |bytes| state.borrow_mut().render(bytes));
         })
@@ -276,27 +374,6 @@ fn decode(samples: &mut Vec<f32>, bytes: &[u8]) {
     )
 }
 
-struct Output {
-    pipeline: Pipeline,
-    monitor: AudioQueue,
-    clean: Vec<f32>,
-}
-impl Output {
-    fn new(model: &str, monitor: AudioQueue) -> Result<Self> {
-        Ok(Self {
-            pipeline: Pipeline::new(model, 48000)?,
-            monitor,
-            clean: Vec::new(),
-        })
-    }
-    fn push(&mut self, samples: &[f32], last: bool) -> Result<()> {
-        self.clean.clear();
-        self.pipeline.push(samples, last, &mut self.clean)?;
-        self.monitor.send(&self.clean);
-        Ok(())
-    }
-}
-
 #[derive(Default)]
 struct HardwareData {
     audio: AudioQueue,
@@ -343,6 +420,8 @@ struct Hardware<'a> {
     links: BTreeMap<(u32, u32), DirectLink>,
     endpoint: Endpoint<'a, HardwareData>,
     target: Option<Weak<Node>>,
+    direction: Direction,
+    capture_ports: usize,
     waiting: Option<Instant>,
     retry_after: Option<Instant>,
     started: bool,
@@ -394,6 +473,7 @@ impl<'a> Hardware<'a> {
                 }
                 let mut state = data.borrow_mut();
                 state.configured = false;
+                state.invalid = false;
                 if let Some(param) = param {
                     let mut info = spa::param::audio::AudioInfoRaw::new();
                     if info.parse(param).is_err()
@@ -430,6 +510,8 @@ impl<'a> Hardware<'a> {
                 data,
             },
             target,
+            direction,
+            capture_ports: 0,
             links: BTreeMap::new(),
             waiting: None,
             retry_after: None,
@@ -440,6 +522,10 @@ impl<'a> Hardware<'a> {
     fn check(&mut self, session: &Session) -> Result<()> {
         check(&self.endpoint.stream)?;
         let stream = &self.endpoint.stream;
+        let ports = session.check_route(stream.node_id(), self.direction)?;
+        if self.direction == Direction::Input && self.target.is_some() {
+            self.capture_ports = ports;
+        }
         if let Some(target) = &self.target {
             ensure!(target.upgrade().is_some(), "{}", tr("disconnect"));
             for link in self.links.values() {
@@ -542,10 +628,19 @@ pub struct VirtualDevice {
     pub kind: Kind,
 }
 
-fn rms(samples: &[f32]) -> f32 {
-    (samples.iter().map(|x| x * x).sum::<f32>() / samples.len() as f32)
-        .sqrt()
-        .min(1.)
+fn normalize_capture(samples: &mut [f32], ports: usize) {
+    // Direct links sum all source channels into our single DSP port. The
+    // system-default route already uses PipeWire's own channel mixer.
+    if ports > 1 {
+        let scale = 1. / ports as f32;
+        for x in samples {
+            *x *= scale;
+        }
+    }
+}
+
+fn peak(samples: &[f32]) -> f32 {
+    samples.iter().fold(0f32, |p, x| p.max(x.abs()))
 }
 
 fn check_registration(stream: &Stream, start: Instant) -> Result<()> {
@@ -571,7 +666,7 @@ pub fn live(
     let core = &session.core;
     let mut capture = if devices.iter().any(|d| matches!(d.kind, Kind::Mic)) {
         match Hardware::open(&session, Direction::Input, input.as_deref()) {
-            Ok(stream) => Some((stream, Pipeline::new(model, 48000)?)),
+            Ok(stream) => Some((stream, Processor::live(model, &feedback)?)),
             Err(e) if devices.iter().any(|d| matches!(d.kind, Kind::Sink(_))) => {
                 let message = format!("{}\n{e:#}", tr("mic_fallback"));
                 eprintln!("{message}");
@@ -611,7 +706,7 @@ pub fn live(
                 sinks.push((
                     slot - 1,
                     sink,
-                    Pipeline::new(model, 48000)?,
+                    Processor::live(model, &feedback)?,
                     monitor.map(Monitor::new),
                 ));
             }
@@ -639,7 +734,7 @@ pub fn live(
                 sources.clear();
             }
         }
-        let mut level = None;
+        let mut level = 0f32;
         for (_, source) in &sources {
             check_registration(&source.stream, registration)?;
         }
@@ -654,12 +749,14 @@ pub fn live(
                 }
             }
             let mut samples = sink.data.borrow_mut();
-            if !samples.is_empty() {
-                clean.clear();
-                pipeline.push(&samples, false, &mut clean)?;
-                feedback.apply_gain(&mut clean);
-                if !clean.is_empty() {
-                    level = Some(rms(&clean).max(level.unwrap_or(0.)));
+            pipeline.update(&samples, &mut clean)?;
+            if pipeline.take_dropped() {
+                feedback.overloaded.store(true, Ordering::Relaxed);
+            }
+            samples.clear();
+            if !clean.is_empty() {
+                if capture.is_none() {
+                    level = level.max(peak(&clean));
                 }
                 if let Some(monitor) = monitor {
                     let mut state = monitor.output.endpoint.data.borrow_mut();
@@ -667,32 +764,32 @@ pub fn live(
                         state.audio.send(&clean);
                     }
                 }
-                samples.clear();
             }
         }
         if let Some((stream, pipeline)) = &mut capture {
             stream.endpoint.data.borrow_mut().audio.drain(&mut block);
-            if !block.is_empty() {
-                clean.clear();
-                pipeline.push(&block, false, &mut clean)?;
-                feedback.apply_gain(&mut clean);
+            normalize_capture(&mut block, stream.capture_ports);
+            // Each virtual mic may connect at a different time. Skip older
+            // audio without resetting the model shared by existing clients.
+            let backlog = pipeline.backlog();
+            pipeline.update(&block, &mut clean)?;
+            if pipeline.take_dropped() {
+                feedback.overloaded.store(true, Ordering::Relaxed);
+            }
+            level = peak(&clean);
+            for (index, source) in &sources {
+                if source.stream.state() == StreamState::Streaming {
+                    let mut player = source.data.borrow_mut();
+                    player.connect_live(backlog);
+                    player.push_live(&clean);
+                }
                 if !clean.is_empty() {
-                    level = Some(rms(&clean));
-                    for (index, source) in &sources {
-                        let mut p = source.data.borrow_mut();
-                        p.queue.extend(&clean);
-                        let excess = p
-                            .queue
-                            .len()
-                            .saturating_sub((p.quantum * 2 + 512).max(1440));
-                        p.queue.drain(..excess);
-                        feedback.mark_active(*index);
-                    }
+                    feedback.mark_active(*index);
                 }
             }
         }
-        if let Some(level) = level {
-            feedback.level.store(level.to_bits(), Ordering::Relaxed);
+        if level > 0. {
+            feedback.record_level(level);
         }
     }
     if trace_enabled() {
@@ -727,7 +824,9 @@ fn prime(player: &mut Playback) {
 struct Probe {
     audio: Vec<f32>,
     recording: Recording,
-    output: Output,
+    output: Processor,
+    monitor: AudioQueue,
+    clean: Vec<f32>,
     processed: usize,
 }
 impl Probe {
@@ -744,7 +843,9 @@ impl Probe {
         // Distinguish the call from the simultaneous microphone signal.
         audio.reverse();
         Ok(Self {
-            output: Output::new(model, AudioQueue::verification(audio.len() + 1))?,
+            output: Processor::verification(Pipeline::new(model, 48000)?, usize::MAX)?,
+            monitor: AudioQueue::verification(audio.len() + 1),
+            clean: Vec::new(),
             audio,
             recording: Recording::default(),
             processed: 0,
@@ -770,12 +871,24 @@ impl Probe {
             "virtual sink playback mismatch at block starting {}",
             self.processed
         );
-        self.output.push(payload, end == self.audio.len())?;
+        if !payload.is_empty() {
+            self.clean.clear();
+            self.output.poll(&mut self.clean)?;
+            self.monitor.send(&self.clean);
+            self.output.submit(payload, end == self.audio.len())?;
+        }
         self.processed = end;
         Ok(())
     }
-    fn verify(self, model: &str) -> Result<()> {
-        let actual = self.output.monitor.recorded();
+    fn drain(&mut self) -> Result<()> {
+        self.clean.clear();
+        self.output.drain(&mut self.clean)?;
+        self.monitor.send(&self.clean);
+        Ok(())
+    }
+    fn verify(mut self, model: &str) -> Result<()> {
+        self.drain()?;
+        let actual = self.monitor.recorded();
         let mut expected = Vec::new();
         Pipeline::new(model, 48000)?.push(&self.audio, true, &mut expected)?;
         ensure!(
@@ -792,7 +905,9 @@ impl Probe {
     }
 }
 
-pub fn test(input: Audio, mut pipeline: Pipeline, model: &str) -> Result<Vec<f32>> {
+pub fn test(input: Audio, pipeline: Pipeline, model: &str) -> Result<Vec<f32>> {
+    let block = (input.rate / 100).max(1) as usize;
+    let mut pipeline = Processor::verification(pipeline, block)?;
     let mut probe = Probe::new(&input, model)?;
     pw::init();
     let main = pw::main_loop::MainLoopRc::new(None)?;
@@ -808,7 +923,8 @@ pub fn test(input: Audio, mut pipeline: Pipeline, model: &str) -> Result<Vec<f32
             "denoise-tray recorder",
             properties! {
                 "media.type"=>"Audio","media.category"=>"Capture","target.object"=>NAME,
-                "node.autoconnect"=>"false","node.dont-fallback"=>"true","node.latency"=>TEST_LATENCY
+                "node.autoconnect"=>"false","node.dont-fallback"=>"true","node.latency"=>TEST_LATENCY,
+                "adapter.auto-port-config"=>PORTS
             },
         )?,
         Recording::append,
@@ -818,7 +934,8 @@ pub fn test(input: Audio, mut pipeline: Pipeline, model: &str) -> Result<Vec<f32
         "denoise-tray caller",
         properties! {
             "media.type"=>"Audio","media.category"=>"Playback","target.object"=>SINK,
-            "node.autoconnect"=>"false","node.dont-fallback"=>"true","node.latency"=>TEST_LATENCY
+            "node.autoconnect"=>"false","node.dont-fallback"=>"true","node.latency"=>TEST_LATENCY,
+            "adapter.auto-port-config"=>PORTS
         },
     )?)?;
     let streams = [
@@ -923,8 +1040,6 @@ pub fn test(input: Audio, mut pipeline: Pipeline, model: &str) -> Result<Vec<f32
     source.data.borrow_mut().queue.extend(SYNC);
     probe.start(&mut player.data.borrow_mut());
     let length = input.length();
-    // Match --offline block boundaries so resampler rounding is identical.
-    let block = (input.rate / 100).max(1) as usize;
     let mut cursor = 0;
     let mut output = Vec::new();
     let mut first = None;
@@ -945,7 +1060,13 @@ pub fn test(input: Audio, mut pipeline: Pipeline, model: &str) -> Result<Vec<f32
             call.clear();
         }
         let mut p = source.data.borrow_mut();
-        ensure!(p.gaps == 0, "source underrun during test");
+        ensure!(
+            p.gaps == 0,
+            "source underrun at graph frame {}, {} queued, {} input frames submitted",
+            p.clock,
+            p.queue.len(),
+            cursor
+        );
         let mut r = recorder.data.borrow_mut();
         if let Some(offset) = r.offset {
             if r.data.len() >= offset + length && probe.processed == length {
@@ -962,16 +1083,17 @@ pub fn test(input: Audio, mut pipeline: Pipeline, model: &str) -> Result<Vec<f32
             }
         }
         let available = (p.clock * input.rate as usize / 48000).min(input.samples.len());
-        while cursor < available {
-            let end = (cursor + block).min(input.samples.len());
-            if end > available {
-                break;
-            }
+        output.clear();
+        p.drained |= pipeline.poll(&mut output)?;
+        p.queue.extend(&output);
+        let end = if available == input.samples.len() {
+            available
+        } else {
+            available / block * block
+        };
+        if cursor < end {
             first.get_or_insert_with(Instant::now);
-            p.drained = end == input.samples.len();
-            output.clear();
-            pipeline.push(&input.samples[cursor..end], p.drained, &mut output)?;
-            p.queue.extend(&output);
+            pipeline.submit(&input.samples[cursor..end], end == input.samples.len())?;
             cursor = end;
         }
     }
@@ -980,6 +1102,165 @@ pub fn test(input: Audio, mut pipeline: Pipeline, model: &str) -> Result<Vec<f32
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn capture_handles_wrapped_samples_and_damaged_buffers() {
+        let data = [0.125f32, -0.25, 0.5, -1.];
+        let bytes: Vec<_> = data.into_iter().flat_map(f32::to_le_bytes).collect();
+        for offset in 0..bytes.len() {
+            let mut ring = bytes.clone();
+            ring.rotate_right(offset);
+            let mut samples = Vec::new();
+            read_chunk(&ring, offset + ring.len(), usize::MAX, 0, |b| {
+                decode(&mut samples, b)
+            });
+            assert_eq!(samples, data);
+        }
+        for flag in [
+            spa::sys::SPA_CHUNK_FLAG_CORRUPTED,
+            spa::sys::SPA_CHUNK_FLAG_EMPTY,
+        ] {
+            let mut samples = Vec::new();
+            read_chunk(&[0xff; 8192], 17, 5105, flag, |b| decode(&mut samples, b));
+            assert_eq!(samples, vec![0.; 5105 / 4]);
+        }
+        read_chunk(&[], 42, 100, 0, |_| panic!("no frames"));
+    }
+
+    #[test]
+    fn direct_mono_mix_preserves_dual_mono_level_and_negative_peaks() {
+        let mut data = [0.25, -1.5, 0.];
+        normalize_capture(&mut data, 2);
+        assert_eq!(data, [0.125, -0.75, 0.]);
+        normalize_capture(&mut data, 1);
+        assert_eq!(peak(&data), 0.75);
+        assert_eq!(peak(&[]), 0.);
+    }
+
+    #[test]
+    fn gain_changes_reach_the_running_microphone() -> Result<()> {
+        let run = |settings: [f32; 2]| -> Result<[f32; 2]> {
+            let feedback = Arc::new(Feedback::default());
+            let mut pipeline = Processor::live("rnnoise", &feedback)?;
+            let mut p = Playback::default();
+            let mut clean = Vec::new();
+            let mut buf = [0; 480 * 4];
+            let mut peaks = [0.; 2];
+            let tone: Vec<_> = (0..480)
+                .map(|i| 0.05 * (i as f32 * std::f32::consts::TAU / 240.).sin())
+                .collect();
+            for (db, value) in settings.into_iter().zip(&mut peaks) {
+                feedback.set_gain(db);
+                let mut heard = Vec::new();
+                for tick in 0..16 {
+                    pipeline.update(&tone, &mut clean)?;
+                    pipeline.drain(&mut clean)?;
+                    p.push_live(&clean);
+                    p.render(&mut buf);
+                    // Let the previous setting clear the queue and gain ramp.
+                    if tick >= 12 {
+                        decode(&mut heard, &buf);
+                    }
+                }
+                *value = peak(&heard);
+                assert!(*value > 0. && !feedback.take_limited());
+            }
+            Ok(peaks)
+        };
+        let reference = run([0., 0.])?;
+        let live = run([6., -6.])?;
+        assert!((live[0] / reference[0] - 1.9952623).abs() < 1e-5);
+        assert!((live[1] / reference[1] - 0.5011872).abs() < 1e-5);
+        Ok(())
+    }
+
+    #[test]
+    fn late_microphone_skips_in_flight_audio_without_cutting_other_clients() -> Result<()> {
+        let mut processor = Processor::live("rnnoise", &Arc::new(Feedback::default()))?;
+        processor.submit(&[0.25; 960], false)?;
+        let mut existing = Playback::default();
+        existing.connect_live(0);
+        let mut late = Playback::default();
+        late.connect_live(processor.backlog());
+        for p in [&mut existing, &mut late] {
+            p.push_live(&[0.25; 960]);
+            p.connect_live(0);
+            p.push_live(&[0.25; 48]);
+            p.push_live(&[0.5; 480]);
+        }
+        assert_eq!(existing.queue.len(), 1488);
+        assert_eq!(late.queue, [0.5; 480]);
+        Ok(())
+    }
+
+    #[test]
+    fn large_first_quantum_survives_before_first_render() {
+        let mut p = Playback::default();
+        p.push_live(&[0.125; 4096]);
+        p.render(&mut [0; 4096 * 4]);
+        assert_eq!(p.queue.len(), 4096);
+    }
+
+    #[test]
+    fn live_audio_survives_misaligned_hops_and_batched_callbacks() {
+        for quantum in [128, 256, 480, 1024] {
+            for hop in [320, 480, 512] {
+                let mut p = Playback::default();
+                let mut buf = vec![0; quantum * 4];
+                p.render(&mut buf);
+                let signal: Vec<_> = (0..100 * quantum).map(|i| i as f32 / 131072.).collect();
+                let mut sent = 0;
+                let mut heard = Vec::new();
+                for tick in 1..=100 {
+                    // The main loop sometimes delivers two callbacks together.
+                    if tick % 9 != 0 {
+                        let end = tick * quantum / hop * hop;
+                        p.push_live(&signal[sent..end]);
+                        sent = end;
+                    }
+                    p.render(&mut buf);
+                    if p.started {
+                        decode(&mut heard, &buf);
+                    }
+                }
+                assert_eq!(p.gaps, 0, "quantum={quantum} hop={hop}");
+                assert!(!heard.is_empty());
+                assert_eq!(heard.len() + p.queue.len(), sent);
+                assert_eq!(heard, signal[..heard.len()]);
+            }
+        }
+    }
+
+    #[test]
+    fn live_gaps_and_backlog_cuts_use_short_ramps() {
+        let mut p = Playback::default();
+        let mut buf = [0; 128 * 4];
+        p.render(&mut buf);
+        p.push_live(&[0.5; 768]);
+        for _ in 0..6 {
+            p.render(&mut buf);
+        }
+        let mut render = |p: &mut Playback| {
+            p.render(&mut buf);
+            let mut samples = Vec::new();
+            decode(&mut samples, &buf);
+            assert!(samples
+                .windows(2)
+                .all(|pair| (pair[1] - pair[0]).abs() < 0.025));
+            samples
+        };
+        let down = render(&mut p);
+        assert_eq!(p.gaps, 1);
+        assert!(down[0] > 0.47 && down[48] == 0.);
+        p.push_live(&[-0.5; 768]);
+        let up = render(&mut p);
+        assert!(up[0].abs() < 0.025 && up[48] == -0.5);
+        p.push_live(&[0.5; 4096]);
+        assert!(p.queue.len() <= 2048);
+        let recovered = render(&mut p);
+        assert!(recovered[0] < -0.47 && recovered[48] == 0.5);
+    }
+
     #[test]
     fn discarded_startup_buffers_do_not_consume_the_call() -> Result<()> {
         let input = Audio {
@@ -1049,6 +1330,8 @@ mod tests {
                 let mut samples = Vec::new();
                 decode(&mut samples, &buf);
                 probe.receive(&samples)?;
+                // There is no graph clock pacing this in-memory fixture.
+                probe.drain()?;
                 if caller.queue.is_empty() {
                     break;
                 }
