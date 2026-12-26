@@ -11,6 +11,18 @@ permissions:
   contents: read
 
 jobs:
+  pcm-windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: cargo test --locked --release -p nnnoiseless-pcm
+
   denoise-tray:
     runs-on: ubuntu-24.04
     timeout-minutes: 25

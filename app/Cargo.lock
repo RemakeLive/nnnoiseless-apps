@@ -389,6 +389,7 @@ dependencies = [
  "fltk",
  "hound",
  "nnnoiseless",
+ "nnnoiseless-pcm",
  "pipewire",
  "tray-icon",
 ]
@@ -851,6 +852,14 @@ source = "git+https://github.com/RemakeLive/nnnoiseless.git?rev=20d949d6ea34a265
 dependencies = [
  "realfft",
  "sha2",
+]
+
+[[package]]
+name = "nnnoiseless-pcm"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "nnnoiseless",
 ]
 
 [[package]]

@@ -10,6 +10,7 @@ Git revision pinned in the Cargo manifests.
 | --- | --- |
 | `web/` | Browser studio (Vue + Vite + WebAssembly), comparison page, model/audio assets in `web/public/` |
 | `engine/` | npm wrapper sources for the packaged browser engine (`scripts/package-engine.sh`) |
+| [`app/pcm/`](app/pcm/) | Device-independent Rust voice filter for plugin hosts |
 | `app/` | `denoise-tray` — Linux PipeWire tray app (FLTK) |
 | `gui/` | Iced desktop GUI workspace (app/core/engine/widgets/tokens crates) |
 | `benchmarks/` | CPU/methodology benchmark scripts, the `native_probe` binary, probes (`benchmarks/probes/`), and the dependency-free `denoise` bench |
