@@ -8,10 +8,16 @@ license = "MIT"
 nnnoiseless = { version = "0.2.0", git = "https://github.com/RemakeLive/nnnoiseless.git", rev = "20d949d6ea34a265ed72dc2f0b03970623849e4b", default-features = false, features = ["engine"] }
 anyhow = "1"
 hound = "3.5"
-pipewire = { version = "0.10.1", features = ["v0_3_49"] }
 
 fltk = { version = "1.5", optional = true }
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"], optional = true }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+pipewire = { version = "0.10.1", features = ["v0_3_49"] }
+
+[target.'cfg(windows)'.dependencies]
+cpal = "0.18.1"
+rtrb = "0.4"
 
 [features]
 default = ["desktop"]

@@ -1,5 +1,7 @@
+pub use crate::devices::enumerate;
 use crate::{
-    devices::{trace_enabled, AudioQueue, Fade, Feedback, Node, QueueStats, Session, Stop},
+    audio::{peak, Feedback, Kind, MonitorTarget, Node, Stop, VirtualDevice},
+    devices::{trace_enabled, AudioQueue, Fade, QueueStats, Session},
     dsp::Pipeline,
     lang::tr,
     processor::Processor,
@@ -611,23 +613,6 @@ impl<'a> Monitor<'a> {
     }
 }
 
-pub enum MonitorTarget {
-    Off,
-    SystemDefault,
-    Device(String),
-}
-
-pub enum Kind {
-    Mic,
-    Sink(MonitorTarget),
-}
-
-pub struct VirtualDevice {
-    pub slot: usize,
-    pub name: String,
-    pub kind: Kind,
-}
-
 fn normalize_capture(samples: &mut [f32], ports: usize) {
     // Direct links sum all source channels into our single DSP port. The
     // system-default route already uses PipeWire's own channel mixer.
@@ -637,10 +622,6 @@ fn normalize_capture(samples: &mut [f32], ports: usize) {
             *x *= scale;
         }
     }
-}
-
-fn peak(samples: &[f32]) -> f32 {
-    samples.iter().fold(0f32, |p, x| p.max(x.abs()))
 }
 
 fn check_registration(stream: &Stream, start: Instant) -> Result<()> {

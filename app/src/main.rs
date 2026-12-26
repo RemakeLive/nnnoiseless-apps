@@ -1,10 +1,21 @@
+#![cfg_attr(
+    all(windows, feature = "desktop", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
+mod audio;
 #[cfg(feature = "desktop")]
 mod desktop;
+#[cfg(target_os = "linux")]
 mod devices;
 mod dsp;
+#[cfg_attr(windows, path = "windows.rs")]
 mod graph;
 mod lang;
+#[cfg(target_os = "linux")]
 mod processor;
+#[cfg(any(windows, test))]
+mod steam;
 use anyhow::{ensure, Result};
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use std::time::Instant;
@@ -70,6 +81,9 @@ fn main() -> Result<()> {
     let mut pipeline = dsp::Pipeline::new(model, input.rate)?;
     let start = Instant::now();
     let mut samples = if args[0] == "--test" {
+        #[cfg(windows)]
+        anyhow::bail!("--test requires PipeWire on Linux. Use --offline on Windows.");
+        #[cfg(target_os = "linux")]
         graph::test(input, pipeline, model)?
     } else {
         let mut out = Vec::with_capacity(length);

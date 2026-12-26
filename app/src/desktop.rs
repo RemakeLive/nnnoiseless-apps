@@ -1,5 +1,5 @@
 use crate::{
-    devices::{Feedback, Node, Stop, MAX_GAIN_DB},
+    audio::{self, Feedback, Node, Stop, MAX_GAIN_DB},
     dsp::MODELS,
     graph,
     lang::{self, tr},
@@ -58,6 +58,9 @@ fn icon(active: bool) -> Result<Icon> {
 }
 
 fn config_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let base = PathBuf::from(std::env::var_os("APPDATA")?);
+    #[cfg(not(windows))]
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
@@ -233,7 +236,7 @@ impl Config {
     fn has_mic(&self) -> bool {
         self.slots.iter().any(|s| s.enabled && !s.sink)
     }
-    fn devices(&self) -> Vec<graph::VirtualDevice> {
+    fn devices(&self) -> Vec<audio::VirtualDevice> {
         let mut devices = Vec::new();
         for (i, slot) in self.slots.iter().enumerate() {
             if !slot.enabled {
@@ -246,15 +249,15 @@ impl Config {
             };
             let kind = if slot.sink {
                 let monitor = match slot.monitor.as_str() {
-                    "" => graph::MonitorTarget::Off,
-                    DEFAULT_MONITOR => graph::MonitorTarget::SystemDefault,
-                    name => graph::MonitorTarget::Device(name.to_owned()),
+                    "" => audio::MonitorTarget::Off,
+                    DEFAULT_MONITOR => audio::MonitorTarget::SystemDefault,
+                    name => audio::MonitorTarget::Device(name.to_owned()),
                 };
-                graph::Kind::Sink(monitor)
+                audio::Kind::Sink(monitor)
             } else {
-                graph::Kind::Mic
+                audio::Kind::Mic
             };
-            devices.push(graph::VirtualDevice {
+            devices.push(audio::VirtualDevice {
                 slot: i + 1,
                 name,
                 kind,
@@ -485,6 +488,15 @@ pub fn run() -> Result<()> {
     lang::set_english(config.english);
     let _app = app::App::default();
     let defaults = [Color::Background, Color::Background2, Color::Foreground].map(|c| c.to_rgb());
+    #[cfg(windows)]
+    for (index, slot) in config.slots.iter_mut().enumerate() {
+        slot.enabled &= index < 2;
+        slot.sink = index == 1;
+        slot.name = [crate::steam::MIC, crate::steam::SPEAKERS]
+            .get(index)
+            .unwrap_or(&"")
+            .to_string();
+    }
     let mut nodes = Vec::new();
     let mut inputs = device_list(&nodes, true, &config);
     let mut outputs = device_list(&nodes, false, &config);
@@ -569,6 +581,19 @@ pub fn run() -> Result<()> {
         if !slot.sink {
             monitor.deactivate();
         }
+        #[cfg(windows)]
+        {
+            name.set_readonly(true);
+            name.set_text_size(13);
+            kind.deactivate();
+            if i >= 2 {
+                activity.hide();
+                enabled.hide();
+                name.hide();
+                kind.hide();
+                monitor.hide();
+            }
+        }
         enabled.emit(changed, ());
         name.set_trigger(CallbackTrigger::Changed);
         name.emit(changed, ());
@@ -592,7 +617,7 @@ pub fn run() -> Result<()> {
         button.deactivate();
         let found = found.clone();
         thread::spawn(move || {
-            let _ = found.send(crate::devices::enumerate());
+            let _ = found.send(graph::enumerate());
         });
     });
     refresh.do_callback();
@@ -623,6 +648,8 @@ pub fn run() -> Result<()> {
     theme.emit(changed, ());
     let mut show_all = CheckButton::new(220, 216, 340, 30, tr("show_all_devices"));
     show_all.set_value(config.show_all_devices);
+    #[cfg(windows)]
+    show_all.hide();
     show_all.emit(changed, ());
     settings.end();
     tabs.end();
@@ -1028,7 +1055,7 @@ mod tests {
         let outputs = device_list(&[], false, &config);
         assert_eq!(outputs.keys, [DEFAULT_MONITOR, "sink.old"]);
         assert!(
-            matches!(&config.devices()[0].kind,graph::Kind::Sink(graph::MonitorTarget::Device(name)) if name=="sink.old")
+            matches!(&config.devices()[0].kind,audio::Kind::Sink(audio::MonitorTarget::Device(name)) if name=="sink.old")
         );
     }
 
@@ -1067,7 +1094,7 @@ mod tests {
         assert_eq!(devices[0].slot, 6);
         assert!(matches!(
             devices[0].kind,
-            graph::Kind::Sink(graph::MonitorTarget::SystemDefault)
+            audio::Kind::Sink(audio::MonitorTarget::SystemDefault)
         ));
         config.slots[2].enabled = true;
         assert!(config.has_mic());
