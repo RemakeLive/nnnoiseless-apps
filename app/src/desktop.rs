@@ -1,5 +1,5 @@
 use crate::{
-    devices::{Feedback, Node, Stop},
+    devices::{Feedback, Node, Stop, MAX_GAIN_DB},
     dsp::MODELS,
     graph,
     lang::{self, tr},
@@ -7,9 +7,9 @@ use crate::{
 use anyhow::Result;
 use fltk::{
     app,
-    button::{CheckButton, ToggleButton},
+    button::{Button, CheckButton, ToggleButton},
     draw,
-    enums::{CallbackTrigger, Color, FrameType},
+    enums::{Align, CallbackTrigger, Color, Font, FrameType},
     frame::Frame,
     group::{Group, Tabs},
     input::Input,
@@ -65,7 +65,7 @@ fn config_path() -> Option<PathBuf> {
 }
 
 const DEFAULT_MONITOR: &str = "@default";
-const ACTIVE: Color = Color::from_rgb(60, 160, 90);
+const ACTIVE: Color = Color::from_rgb(22, 157, 115);
 const IDLE: Color = Color::from_rgb(128, 128, 128);
 
 #[derive(Default)]
@@ -89,17 +89,15 @@ enum Theme {
 
 impl Theme {
     fn apply(self, defaults: [(u8, u8, u8); 3]) {
-        app::set_scheme(match self {
-            Self::System => app::Scheme::Gtk,
-            _ => app::Scheme::Gleam,
-        });
+        app::set_scheme(app::Scheme::Gtk);
         // background2 can adjust the foreground for contrast.
         let [(r, g, b), (r2, g2, b2), (fr, fg, fb)] = match self {
             Self::Dark => [(43, 43, 43), (60, 60, 60), (240, 240, 240)],
             Self::Ocean => [(20, 35, 50), (34, 56, 78), (225, 238, 248)],
             Self::Forest => [(24, 38, 28), (38, 58, 42), (232, 244, 232)],
             Self::Solarized => [(253, 246, 227), (238, 232, 213), (80, 90, 100)],
-            Self::Light | Self::System => defaults,
+            Self::Light => [(243, 246, 248), (255, 255, 255), (28, 42, 54)],
+            Self::System => defaults,
         };
         app::background(r, g, b);
         app::background2(r2, g2, b2);
@@ -160,7 +158,7 @@ impl Config {
                         .ok()
                         .filter(|v| v.is_finite())
                         .unwrap_or_default()
-                        .clamp(-6., 6.)
+                        .clamp(-MAX_GAIN_DB, MAX_GAIN_DB)
                 }
                 "language" => this.english = value != "es",
                 "show_all_devices" => this.show_all_devices = value == "1",
@@ -358,6 +356,7 @@ fn selected(index: i32, names: &[String]) -> String {
 
 fn slot_switch(y: i32, enabled: bool) -> ToggleButton {
     let mut switch = ToggleButton::new(42, y + 5, 38, 20, "");
+    switch.set_frame(FrameType::FlatBox);
     switch.set_value(enabled);
     switch.draw(|button| {
         let (x, y) = (button.x(), button.y());
@@ -421,33 +420,86 @@ impl Drop for Worker {
     }
 }
 
+const FLOOR_DB: f32 = -60.;
+
+fn peak_db(peak: f32) -> f32 {
+    (20. * peak.log10()).clamp(FLOOR_DB, 0.)
+}
+
+fn caption(x: i32, y: i32, w: i32, label: &'static str) -> Frame {
+    let mut text = Frame::new(x, y, w, 24, label);
+    text.set_align(Align::Inside | Align::Left);
+    text.set_label_font(Font::HelveticaBold);
+    text
+}
+
+fn scale(y: i32, marks: &[&str]) {
+    for (i, label) in marks.iter().enumerate() {
+        let center = 54 + 612 * i as i32 / (marks.len() as i32 - 1);
+        let mut text = Frame::new(center - 22, y, 44, 18, "");
+        text.set_label(label);
+        text.set_label_size(12);
+    }
+}
+
+fn peak_meter() -> Progress {
+    let mut meter = Progress::new(46, 324, 628, 14, "");
+    meter.set_minimum(FLOOR_DB.into());
+    meter.set_maximum(0.);
+    meter.set_value(FLOOR_DB.into());
+    meter.super_draw(false);
+    meter.draw(|m| {
+        draw::set_draw_color(Color::Background);
+        draw::draw_rectf(m.x(), m.y(), m.w(), m.h());
+        // One segment per dB, with the last 6 dB highlighted.
+        let active = (m.value() - m.minimum()).round() as i32;
+        let idle = Color::color_average(Color::Foreground, Color::Background, 0.16);
+        for i in 0..60 {
+            let left = i * m.w() / 60;
+            let right = (i + 1) * m.w() / 60;
+            draw::set_draw_color(if i >= active {
+                idle
+            } else if i >= 54 {
+                Color::from_rgb(222, 143, 24)
+            } else {
+                ACTIVE
+            });
+            draw::draw_rectf(m.x() + left, m.y(), right - left - 2, m.h());
+        }
+    });
+    meter
+}
+
 pub fn run() -> Result<()> {
     let mut config = Config::load();
     lang::set_english(config.english);
     let _app = app::App::default();
     let defaults = [Color::Background, Color::Background2, Color::Foreground].map(|c| c.to_rgb());
-    let nodes = crate::devices::enumerate()?;
+    let mut nodes = Vec::new();
     let mut inputs = device_list(&nodes, true, &config);
     let mut outputs = device_list(&nodes, false, &config);
-    let mut window = Window::new(200, 200, 720, 374, tr("title"));
-    let tabs = Tabs::new(12, 12, 696, 350, "");
-    let mut general = Group::new(12, 44, 696, 318, tr("general"));
+    let mut window = Window::new(200, 200, 720, 396, tr("title"));
+    let tabs = Tabs::new(12, 12, 696, 372, "");
+    let mut general = Group::new(12, 44, 696, 340, tr("general"));
     let (changed, edits) = app::channel::<()>();
-    let mut input = selector(
-        220,
-        102,
-        340,
-        tr("mic"),
-        tr("default"),
-        &inputs,
-        &config.input,
-    );
+    config.theme.apply(defaults);
+    let mut heading = caption(44, 73, 430, tr("suppression"));
+    heading.set_label_size(21);
+    let mut toggle = ToggleButton::new(514, 64, 162, 40, tr("start"));
+    toggle.set_frame(FrameType::RFlatBox);
+    toggle.set_color(Color::from_rgb(30, 79, 105));
+    toggle.set_selection_color(Color::from_rgb(13, 118, 87));
+    toggle.set_label_color(Color::White);
+    toggle.set_label_font(Font::HelveticaBold);
+    let mut input_label = caption(44, 115, 410, tr("mic"));
+    let mut input = selector(44, 141, 410, "", tr("default"), &inputs, &config.input);
     config.input = selected(input.value(), &inputs.keys);
+    let mut model_label = caption(476, 115, 200, tr("model"));
     let mut model = selector(
-        220,
-        154,
-        340,
-        tr("model"),
+        476,
+        141,
+        200,
+        "",
         &MODELS.join("|"),
         &DeviceList::default(),
         "",
@@ -457,48 +509,39 @@ pub fn run() -> Result<()> {
     }
     input.emit(changed, ());
     model.emit(changed, ());
-    let mut toggle = ToggleButton::new(220, 214, 340, 36, tr("start"));
-    let mut meter = Progress::new(220, 266, 340, 12, "");
-    meter.set_minimum(0.);
-    meter.set_maximum(1.);
-    let mut gain = HorNiceSlider::new(220, 298, 340, 24, tr("gain"));
-    gain.set_align(fltk::enums::Align::Left);
-    gain.set_bounds(-6., 6.);
+    let mut gain_label = caption(44, 195, 178, tr("gain"));
+    let mut gain_value = caption(224, 195, 110, "");
+    gain_value.set_label(&format!("{:+.1} dB", config.gain_db));
+    let mut gain = HorNiceSlider::new(44, 226, 632, 24, "");
+    gain.set_bounds(-f64::from(MAX_GAIN_DB), MAX_GAIN_DB.into());
     gain.set_step(1., 10);
     gain.set_value(config.gain_db.into());
+    gain.set_selection_color(ACTIVE);
+    gain.set_tooltip(tr("gain_hint"));
     gain.set_trigger(CallbackTrigger::Changed);
     gain.emit(changed, ());
-    let mut gain_value = Frame::new(564, 298, 76, 24, "");
-    gain_value.set_label(&format!("{:+.1} dB", config.gain_db));
-    let meter_bg = meter.color();
-    let meter_selection = meter.selection_color();
-    let toggle_selection = toggle.selection_color();
-    let apply_theme = |theme: Theme, meter: &mut Progress, toggle: &mut ToggleButton| {
-        theme.apply(defaults);
-        meter.set_color(if theme == Theme::Light {
-            Color::from_rgb(230, 230, 230)
-        } else {
-            meter_bg
-        });
-        meter.set_selection_color(if theme == Theme::System {
-            meter_selection
-        } else {
-            ACTIVE
-        });
-        toggle.set_selection_color(if theme == Theme::System {
-            toggle_selection
-        } else {
-            ACTIVE
-        });
-    };
-    apply_theme(config.theme, &mut meter, &mut toggle);
+    let mut reset = Button::new(550, 192, 126, 30, tr("reset_gain"));
+    let mut slider = gain.clone();
+    reset.set_callback(move |_| {
+        slider.set_value(0.);
+        changed.send(());
+    });
+    scale(251, &["−6", "−3", "0", "+3", "+6"]);
+    let mut peak_label = caption(44, 292, 180, tr("peak"));
+    let mut limiting = caption(244, 292, 300, tr("limiting"));
+    limiting.set_align(Align::Inside | Align::Right);
+    limiting.hide();
+    let mut peak_value = caption(546, 292, 130, "−∞ dBFS");
+    peak_value.set_align(Align::Inside | Align::Right);
+    let mut meter = peak_meter();
+    scale(342, &["−60", "−48", "−36", "−24", "−12", "0"]);
     general.end();
 
-    let mut devices = Group::new(12, 44, 696, 318, tr("devices"));
-    let mut enabled_label = Frame::new(24, 54, 68, 26, tr("enabled"));
-    let mut name_label = Frame::new(100, 54, 204, 26, tr("name"));
-    let mut kind_label = Frame::new(314, 54, 138, 26, tr("kind"));
-    let mut monitor_label = Frame::new(462, 54, 230, 26, tr("monitor"));
+    let mut devices = Group::new(12, 44, 696, 340, tr("devices"));
+    let mut enabled_label = caption(24, 54, 76, tr("enabled"));
+    let mut name_label = caption(100, 54, 204, tr("name"));
+    let mut kind_label = caption(314, 54, 138, tr("kind"));
+    let mut monitor_label = caption(462, 54, 230, tr("monitor"));
     let mut rows: [Row; 6] = std::array::from_fn(|i| {
         let slot = &config.slots[i];
         let y = 84 + 40 * i as i32;
@@ -529,10 +572,23 @@ pub fn run() -> Result<()> {
             monitor,
         }
     });
-    let mut apply_label = Frame::new(24, 322, 668, 28, tr("apply"));
+    let mut apply_label = Frame::new(24, 332, 490, 30, tr("apply"));
+    apply_label.set_align(Align::Inside | Align::Left);
+    let mut refresh = Button::new(520, 332, 172, 30, tr("refresh"));
+    // Registry synchronization can take seconds on a stalled server. Keep
+    // editing and audio controls available while discovery runs.
+    let (found, scans) = std::sync::mpsc::channel();
+    refresh.set_callback(move |button| {
+        button.deactivate();
+        let found = found.clone();
+        thread::spawn(move || {
+            let _ = found.send(crate::devices::enumerate());
+        });
+    });
+    refresh.do_callback();
     devices.end();
 
-    let mut settings = Group::new(12, 44, 696, 318, tr("settings"));
+    let mut settings = Group::new(12, 44, 696, 340, tr("settings"));
     let mut language = selector(
         220,
         112,
@@ -561,7 +617,7 @@ pub fn run() -> Result<()> {
     settings.end();
     tabs.end();
     window.end();
-    window.size_range(720, 374, 720, 374);
+    window.size_range(720, 396, 720, 396);
 
     let show = MenuItem::new(tr("show"), true, None);
     let power = MenuItem::new(tr("power"), true, None);
@@ -586,7 +642,10 @@ pub fn run() -> Result<()> {
     let mut worker: Option<Worker> = None;
     let mut feedback: Option<Arc<Feedback>> = None;
     let mut previous = (String::new(), 0);
-    let mut smoothed = 0f32;
+    let mut display_db = FLOOR_DB;
+    let mut limited_until = Instant::now();
+    let mut overload_until = Instant::now();
+    let mut save_at = None;
     let poll = Duration::from_millis(50);
     let mut next_poll = Instant::now() + poll;
     loop {
@@ -595,7 +654,20 @@ pub fn run() -> Result<()> {
                 .saturating_duration_since(Instant::now())
                 .as_secs_f64(),
         )?;
+        let mut rebuild = false;
+        if let Ok(result) = scans.try_recv() {
+            refresh.activate();
+            match result {
+                Ok(updated) => {
+                    nodes = updated;
+                    rebuild = true;
+                }
+                Err(e) => fltk::dialog::alert_default(&format!("{}: {e:#}", tr("audio"))),
+            }
+        }
         if edits.recv().is_some() {
+            // Coalesce drag events. The widgets already hold their latest values.
+            while edits.recv().is_some() {}
             config.input = selected(input.value(), &inputs.keys);
             config.model = MODELS[model.value() as usize].to_string();
             if config.gain_db != gain.value() as f32 {
@@ -624,15 +696,21 @@ pub fn run() -> Result<()> {
                 general.set_label(tr("general"));
                 devices.set_label(tr("devices"));
                 settings.set_label(tr("settings"));
-                input.set_label(tr("mic"));
-                model.set_label(tr("model"));
-                gain.set_label(tr("gain"));
+                heading.set_label(tr("suppression"));
+                input_label.set_label(tr("mic"));
+                model_label.set_label(tr("model"));
+                gain_label.set_label(tr("gain"));
+                gain.set_tooltip(tr("gain_hint"));
+                peak_label.set_label(tr("peak"));
+                limiting.set_label(tr("limiting"));
+                reset.set_label(tr("reset_gain"));
                 toggle.set_label(tr(if toggle.value() { "stop" } else { "start" }));
                 enabled_label.set_label(tr("enabled"));
                 name_label.set_label(tr("name"));
                 kind_label.set_label(tr("kind"));
                 monitor_label.set_label(tr("monitor"));
                 apply_label.set_label(tr("apply"));
+                refresh.set_label(tr("refresh"));
                 language.set_label(tr("language"));
                 theme.set_label(tr("theme"));
                 show_all.set_label(tr("show_all_devices"));
@@ -652,23 +730,26 @@ pub fn run() -> Result<()> {
                     let _ = tray.set_tooltip(Some(tr("title")));
                 }
             }
+            rebuild |= relabel || show_all.value() != config.show_all_devices;
+            config.show_all_devices = show_all.value();
             if old_theme != config.theme {
-                apply_theme(config.theme, &mut meter, &mut toggle);
-            }
-            let rebuild = show_all.value() != config.show_all_devices;
-            if rebuild || relabel {
-                config.show_all_devices = show_all.value();
-                inputs = device_list(&nodes, true, &config);
-                outputs = device_list(&nodes, false, &config);
-                populate(&mut input, tr("default"), &inputs, &config.input);
-                for (row, slot) in rows.iter_mut().zip(&config.slots) {
-                    populate(&mut row.monitor, tr("off"), &outputs, &slot.monitor);
-                }
-            }
-            if rebuild || relabel || old_theme != config.theme {
+                config.theme.apply(defaults);
                 window.redraw();
             }
+            save_at = Some(Instant::now() + Duration::from_millis(250));
+        }
+        if rebuild {
+            inputs = device_list(&nodes, true, &config);
+            outputs = device_list(&nodes, false, &config);
+            populate(&mut input, tr("default"), &inputs, &config.input);
+            for (row, slot) in rows.iter_mut().zip(&config.slots) {
+                populate(&mut row.monitor, tr("off"), &outputs, &slot.monitor);
+            }
+            window.redraw();
+        }
+        if save_at.is_some_and(|deadline| Instant::now() >= deadline) {
             config.save();
+            save_at = None;
         }
         let has_mic = config.has_mic();
         if has_mic != input.active() {
@@ -704,6 +785,9 @@ pub fn run() -> Result<()> {
         {
             drop(worker.take());
             feedback = None;
+            limited_until = Instant::now();
+            overload_until = Instant::now();
+            display_db = FLOOR_DB;
             next_poll = Instant::now();
             toggle.set_label(tr("start"));
             if let Ok(tray) = &tray {
@@ -755,8 +839,39 @@ pub fn run() -> Result<()> {
         if Instant::now() >= next_poll {
             next_poll = Instant::now() + poll;
             let level = feedback.as_ref().map_or(0., |f| f.take_level());
-            smoothed = level.max(smoothed * 0.75);
-            meter.set_value((smoothed * 2.5).min(1.) as f64);
+            // Immediate attack and 24 dB/s decay at the 50 ms poll interval.
+            display_db = peak_db(level).max(display_db - 1.2);
+            if meter.value() != f64::from(display_db) {
+                meter.set_value(display_db.into());
+                if display_db <= FLOOR_DB {
+                    peak_value.set_label("−∞ dBFS");
+                } else {
+                    peak_value.set_label(&format!("{display_db:.1} dBFS"));
+                }
+            }
+            if feedback.as_ref().is_some_and(|f| f.take_limited()) {
+                limited_until = Instant::now() + Duration::from_millis(750);
+            }
+            if feedback
+                .as_ref()
+                .is_some_and(|f| f.overloaded.swap(false, Ordering::Relaxed))
+            {
+                overload_until = Instant::now() + Duration::from_secs(2);
+            }
+            let now = Instant::now();
+            if now < overload_until || now < limited_until {
+                let status = tr(if now < overload_until {
+                    "overload"
+                } else {
+                    "limiting"
+                });
+                if limiting.label() != status {
+                    limiting.set_label(status);
+                }
+                limiting.show();
+            } else {
+                limiting.hide();
+            }
             for (i, row) in rows.iter_mut().enumerate() {
                 let slot = &config.slots[i];
                 let monitor = slot.sink.then_some(slot.monitor.as_str());
@@ -777,12 +892,26 @@ pub fn run() -> Result<()> {
             }
         }
     }
+    if save_at.is_some() {
+        config.save();
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn meter_uses_full_scale_and_shows_gain_changes() {
+        assert_eq!(peak_db(0.), FLOOR_DB);
+        assert_eq!(peak_db(1.), 0.);
+        assert_eq!(peak_db(2.), 0.);
+        for gain in [-6., 0., 6.] {
+            let peak = 0.1 * 10f32.powf(gain / 20.);
+            assert!((peak_db(peak) - (-20. + gain)).abs() < 1e-5);
+        }
+    }
 
     #[test]
     fn gain_round_trips_and_defaults_to_unity() {

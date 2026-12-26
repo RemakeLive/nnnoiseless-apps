@@ -4,6 +4,7 @@ mod devices;
 mod dsp;
 mod graph;
 mod lang;
+mod processor;
 use anyhow::{ensure, Result};
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use std::time::Instant;
