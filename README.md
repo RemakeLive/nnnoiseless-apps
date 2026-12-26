@@ -10,7 +10,7 @@ Git revision pinned in the Cargo manifests.
 | --- | --- |
 | `web/` | Browser studio (Vue + Vite + WebAssembly), comparison page, model/audio assets in `web/public/` |
 | `engine/` | npm wrapper sources for the packaged browser engine (`scripts/package-engine.sh`) |
-| `app/` | `denoise-tray` — Linux PipeWire tray app (FLTK) |
+| `app/` | `denoise-tray` — FLTK tray app for Linux (PipeWire) and experimental Windows support (WASAPI with Steam virtual audio) |
 | `gui/` | Iced desktop GUI workspace (app/core/engine/widgets/tokens crates) |
 | `benchmarks/` | CPU/methodology benchmark scripts, the `native_probe` binary, probes (`benchmarks/probes/`), and the dependency-free `denoise` bench |
 | `benches/` | Criterion benches and the CLI timing script |

@@ -1,0 +1,26 @@
+name: Windows tray app (experimental)
+
+on:
+  pull_request:
+    paths: ["app/**", ".github/workflows/app-windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-msvc:
+    runs-on: windows-2022
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Build the x64 desktop executable
+        run: cargo build --locked --release --bin denoise-tray
+      - name: Run tests without audio hardware
+        run: cargo test --locked --release

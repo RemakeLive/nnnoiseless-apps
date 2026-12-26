@@ -1,5 +1,27 @@
 # denoise-tray
 
+## Windows x64 (draft)
+
+Experimental WASAPI support through CPAL. Hardware routing has not been validated. This draft requires the corresponding Steam virtual audio endpoints to be installed separately. It does not install drivers or change system defaults.
+
+1. Run `mmsys.cpl`. On both Playback and Recording, right-click the device list, show disabled devices and enable both endpoints for each Steam driver you want to use. Keep your physical devices as the system defaults. Use **Refresh devices** after device changes.
+2. **Outgoing voice** — select a physical microphone and model in General. Enable **Steam Streaming Microphone** in Devices and press **Start**. In the call app choose **Steam Streaming Microphone** as the recording device. Check the input meter in the call app while speaking.
+3. **Incoming voice** — optionally enable **Steam Streaming Speakers** and choose physical headphones under **Monitor on**. Restart processing and select **Steam Streaming Speakers** for playback in the call app. **Off** processes the audio silently.
+
+The draft supports one fixed device per direction. Stop and start processing to apply routing changes. The app resolves system defaults at startup of each stream and excludes the two Steam cables from physical device selections to prevent feedback. Settings and WASAPI endpoint IDs are stored in `%APPDATA%\denoise-tray.conf`. If an enabled route cannot open or a device disconnects, processing stops. Disable the affected row or reconnect the device and start again.
+
+Build from the repository root with stable Rust (x64 MSVC), Visual Studio C++ Build Tools, Windows SDK, Git and CMake 3.28 or newer.
+
+```powershell
+cargo test --locked --manifest-path app/Cargo.toml
+cargo build --release --locked --manifest-path app/Cargo.toml
+.\app\target\release\denoise-tray.exe
+```
+
+The offline WAV command works without Steam. The live `--test` command requires Linux and PipeWire.
+
+## Linux with PipeWire
+
 Linux noise suppression for calls on a PipeWire desktop. Choose a microphone and model on **General**, then press **Start**. The button and tray icon turn green while running. The first microphone is enabled on first launch. Switch from English to Spanish in **Settings**.
 
 **Devices** manages up to six virtual devices. Names become PipeWire node descriptions. Multiple virtual microphones broadcast the same denoised input. Each virtual output processes call audio independently. Device edits take effect on the next start. **Refresh devices** rescans PipeWire in the background and preserves saved selections, including disconnected hardware.

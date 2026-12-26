@@ -39,6 +39,22 @@ pub fn tr(key: &'static str) -> &'static str {
         "name" => ("Nombre", "Name"),
         "kind" => ("Tipo", "Type"),
         "monitor" => ("Escuchar en", "Monitor on"),
+        #[cfg(windows)]
+        "steam_missing" => (
+            "Activa ambos extremos de audio de este controlador en Windows",
+            "Enable both audio endpoints of this driver in Windows",
+        ),
+        #[cfg(windows)]
+        "steam_loop" => (
+            "Elige un dispositivo físico para evitar realimentación.",
+            "Select a physical device to avoid feedback.",
+        ),
+        #[cfg(windows)]
+        "apply" => (
+            "Elige el dispositivo de Steam en tu llamada.",
+            "Select the Steam device in your call.",
+        ),
+        #[cfg(not(windows))]
         "apply" => (
             "Los cambios se aplican al iniciar el audio.",
             "Changes apply when you start audio.",
