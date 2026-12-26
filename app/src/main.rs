@@ -1,7 +1,7 @@
 #[cfg(feature = "desktop")]
 mod desktop;
 mod devices;
-mod dsp;
+use nnnoiseless_pcm as dsp;
 mod graph;
 mod lang;
 mod processor;

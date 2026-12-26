@@ -1,3 +1,7 @@
+#![doc = include_str!("../README.md")]
+mod filter;
+pub use filter::VoiceFilter;
+
 use anyhow::{bail, ensure, Result};
 use nnnoiseless::{engine::Engine, DenoiseState, Resampler, Stream};
 
@@ -44,7 +48,11 @@ impl Stream for Classic {
         self.state.latency_frames() * FRAME
     }
     fn reset(&mut self) {
-        *self = Self::new();
+        self.state.reset();
+        self.skip = self.state.latency_frames();
+        self.frame.fill(0.);
+        self.used = 0;
+        self.pending = 0;
     }
     fn process(&mut self, input: &[f32], out: &mut Vec<f32>) -> Result<(), Self::Error> {
         self.pending += input.len();
@@ -70,7 +78,7 @@ type Model = Box<dyn Stream<Error = std::io::Error> + Send>;
 
 macro_rules! asset {
     ($name:literal) => {
-        include_bytes!(concat!("../models/", $name, ".onnx"))
+        include_bytes!(concat!("../../models/", $name, ".onnx"))
     };
 }
 fn load(name: &str) -> Result<Model> {

@@ -1,3 +1,8 @@
+[workspace]
+members = ["pcm"]
+default-members = [".", "pcm"]
+resolver = "2"
+
 [package]
 name = "denoise-tray"
 version = "0.5.0"
@@ -5,6 +10,7 @@ edition = "2021"
 license = "MIT"
 
 [dependencies]
+nnnoiseless-pcm = { path = "pcm" }
 nnnoiseless = { version = "0.2.0", git = "https://github.com/RemakeLive/nnnoiseless.git", rev = "20d949d6ea34a265ed72dc2f0b03970623849e4b", default-features = false, features = ["engine"] }
 anyhow = "1"
 hound = "3.5"
