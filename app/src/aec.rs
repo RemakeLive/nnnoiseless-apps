@@ -57,10 +57,6 @@ impl EchoCanceller {
         };
         self.mic.extend_from_slice(mic);
         self.far.extend_from_slice(reference);
-        if self.far.len() > REF_LIMIT {
-            let drop = self.far.len() - REF_LIMIT;
-            self.far.drain(..drop);
-        }
         while self.mic.len() >= FRAME {
             if self.far.len() < FRAME {
                 self.far.resize(FRAME, 0.);
@@ -83,6 +79,12 @@ impl EchoCanceller {
             }
             self.mic.drain(..FRAME);
             self.far.drain(..FRAME);
+        }
+        // Keep reference that still belongs to pending microphone audio.
+        // Drop only surplus playback that arrived ahead of the mic.
+        let keep = self.mic.len().saturating_add(REF_LIMIT);
+        if self.far.len() > keep {
+            self.far.drain(..self.far.len() - keep);
         }
     }
 }
@@ -214,6 +216,32 @@ mod tests {
             rms(&raw[raw_skip..]) > 3.0 * rms(&denoised[den_skip..]),
             "AEC before the denoiser should leave less residual echo than the denoiser alone"
         );
+    }
+
+    #[test]
+    fn large_aligned_batches_keep_matching_reference_samples() {
+        let len = 8192;
+        let far = speech(len, 140.0, 11);
+        let delay = 40 * RATE as usize / 1000;
+        let mut mic = vec![0.0; len];
+        for i in delay..len {
+            mic[i] = 0.55 * far[i - delay];
+        }
+        let mut batched = EchoCanceller::new().unwrap();
+        let mut framed = EchoCanceller::new().unwrap();
+        let mut batch_out = Vec::new();
+        let mut frame_out = Vec::new();
+        let mut frame = Vec::new();
+        batched.process(&mic, Some(&far), &mut batch_out);
+        for (m, f) in mic.chunks(FRAME).zip(far.chunks(FRAME)) {
+            framed.process(m, Some(f), &mut frame);
+            frame_out.extend_from_slice(&frame);
+        }
+        let n = batch_out.len().min(frame_out.len());
+        assert!(n >= FRAME * 16);
+        assert_eq!(&batch_out[..n], &frame_out[..n]);
+        let skip = FRAME * 8;
+        assert!(erle(&mic[skip..n], &batch_out[skip..n]) > 12.0);
     }
 
     #[test]
