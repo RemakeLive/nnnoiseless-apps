@@ -42,7 +42,7 @@ cargo bench --manifest-path benchmarks/Cargo.toml --bench denoise
 
 Model files for the web demo and engine package live in
 `web/public/models/`; benchmark probes find them relative to this repo
-root (override with `NNNOISELESS_MODELS_DIR`).
+root (override with `NNNOISELESS_MODELS_DIR`). The six deployed ONNX aliases are listed in [model notices](web/public/licenses/models.txt). The `large` alias is the i10 student, not tono9. Native model training, teacher/student lineage, dataset provenance and licensing are documented in [nnnoiseless-training](https://github.com/RemakeLive/nnnoiseless-training).
 
 ## Licensing
 
