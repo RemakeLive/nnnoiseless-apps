@@ -72,7 +72,7 @@ impl Feedback {
         );
     }
 
-    #[cfg(any(target_os = "linux", test))]
+    #[cfg_attr(windows, allow(dead_code))]
     pub fn clear_activity(&self, index: usize) {
         self.activity[index].store(0, Ordering::Relaxed);
     }
@@ -101,6 +101,7 @@ pub struct Node {
     pub label: String,
     pub input: bool,
     pub virtual_node: bool,
+    pub monitor: bool,
 }
 
 pub enum MonitorTarget {

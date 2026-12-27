@@ -115,6 +115,8 @@ struct Config {
     english: bool,
     theme: Theme,
     show_all_devices: bool,
+    aec: bool,
+    aec_ref: String,
     slots: [Slot; 6],
 }
 impl Default for Config {
@@ -126,6 +128,8 @@ impl Default for Config {
             english: true,
             theme: Theme::default(),
             show_all_devices: false,
+            aec: false,
+            aec_ref: String::new(),
             slots: Default::default(),
         }
     }
@@ -165,6 +169,8 @@ impl Config {
                 }
                 "language" => this.english = value != "es",
                 "show_all_devices" => this.show_all_devices = value == "1",
+                "aec" => this.aec = value == "1",
+                "aec_ref" => this.aec_ref = value.to_string(),
                 "theme" => {
                     this.theme = match value {
                         "dark" => Theme::Dark,
@@ -199,7 +205,7 @@ impl Config {
     }
     fn serialize(&self) -> String {
         let mut text = format!(
-            "input={}\nmodel={}\ngain_db={}\nlanguage={}\ntheme={}\nshow_all_devices={}\n",
+            "input={}\nmodel={}\ngain_db={}\nlanguage={}\ntheme={}\nshow_all_devices={}\naec={}\naec_ref={}\n",
             self.input,
             self.model,
             self.gain_db,
@@ -213,6 +219,8 @@ impl Config {
                 Theme::Solarized => "solarized",
             },
             self.show_all_devices as u8,
+            self.aec as u8,
+            self.aec_ref,
         );
         for (i, slot) in self.slots.iter().enumerate() {
             let n = i + 1;
@@ -273,6 +281,21 @@ struct DeviceList {
     keys: Vec<String>,
 }
 
+fn reference_list(outputs: &DeviceList, saved: &str) -> DeviceList {
+    let mut list = DeviceList::default();
+    for (label, key) in outputs.labels.iter().zip(&outputs.keys) {
+        if key != DEFAULT_MONITOR {
+            list.labels.push(label.clone());
+            list.keys.push(key.clone());
+        }
+    }
+    if !saved.is_empty() && saved != DEFAULT_MONITOR && !list.keys.iter().any(|k| k == saved) {
+        list.labels.push(format!("[{}] {saved}", tr("unavailable")));
+        list.keys.push(saved.to_owned());
+    }
+    list
+}
+
 fn device_list(nodes: &[Node], input: bool, config: &Config) -> DeviceList {
     let mut list = DeviceList::default();
     if !input {
@@ -290,7 +313,15 @@ fn device_list(nodes: &[Node], input: bool, config: &Config) -> DeviceList {
         if node.virtual_node && !config.show_all_devices && !selected {
             continue;
         }
+        // Sink monitors are playback copies. Hide them from the microphone
+        // list unless the user asked to see every device or already saved one.
+        if input && node.monitor && !config.show_all_devices && !selected {
+            continue;
+        }
         let mut label = sanitize(&node.label);
+        if input && node.monitor {
+            label = format!("{} {label}", tr("monitor_source"));
+        }
         let count = seen.entry(label.clone()).or_insert(0);
         *count += 1;
         if *count > 1 {
@@ -330,6 +361,23 @@ fn selector(
     let mut choice = Choice::new(x, y, w, 30, label);
     populate(&mut choice, first, list, saved);
     choice
+}
+
+#[cfg(windows)]
+fn open_cable_setup() {
+    let _ = std::process::Command::new("explorer")
+        .arg(crate::cables::VB_CABLE_URL)
+        .spawn();
+}
+
+#[cfg(windows)]
+fn show_cable_rows(rows: &mut [Row; 6], status: &graph::CableStatus) {
+    rows[0]
+        .name
+        .set_value(status.outgoing.as_deref().unwrap_or(tr("unavailable")));
+    rows[1]
+        .name
+        .set_value(status.incoming.as_deref().unwrap_or(tr("unavailable")));
 }
 
 fn populate(choice: &mut Choice, first: &str, list: &DeviceList, saved: &str) {
@@ -492,17 +540,17 @@ pub fn run() -> Result<()> {
     for (index, slot) in config.slots.iter_mut().enumerate() {
         slot.enabled &= index < 2;
         slot.sink = index == 1;
-        slot.name = [crate::steam::MIC, crate::steam::SPEAKERS]
-            .get(index)
-            .unwrap_or(&"")
-            .to_string();
+        if index >= 2 {
+            slot.name.clear();
+        }
     }
     let mut nodes = Vec::new();
     let mut inputs = device_list(&nodes, true, &config);
     let mut outputs = device_list(&nodes, false, &config);
-    let mut window = Window::new(200, 200, 720, 396, tr("title"));
-    let tabs = Tabs::new(12, 12, 696, 372, "");
-    let mut general = Group::new(12, 44, 696, 340, tr("general"));
+    let mut references = reference_list(&outputs, &config.aec_ref);
+    let mut window = Window::new(200, 200, 720, 456, tr("title"));
+    let mut tabs = Tabs::new(12, 12, 696, 432, "");
+    let mut general = Group::new(12, 44, 696, 400, tr("general"));
     let (changed, edits) = app::channel::<()>();
     config.theme.apply(defaults);
     let mut heading = caption(44, 73, 430, tr("suppression"));
@@ -531,10 +579,27 @@ pub fn run() -> Result<()> {
     }
     input.emit(changed, ());
     model.emit(changed, ());
-    let mut gain_label = caption(44, 195, 178, tr("gain"));
-    let mut gain_value = caption(224, 195, 110, "");
+    let mut aec_toggle = CheckButton::new(44, 180, 250, 28, tr("aec"));
+    aec_toggle.set_value(config.aec);
+    aec_toggle.emit(changed, ());
+    let mut aec_ref_label = caption(310, 180, 150, tr("aec_ref"));
+    let mut aec_ref = selector(
+        460,
+        178,
+        216,
+        "",
+        tr("default"),
+        &references,
+        &config.aec_ref,
+    );
+    if !config.aec {
+        aec_ref.deactivate();
+    }
+    aec_ref.emit(changed, ());
+    let mut gain_label = caption(44, 235, 178, tr("gain"));
+    let mut gain_value = caption(224, 235, 110, "");
     gain_value.set_label(&format!("{:+.1} dB", config.gain_db));
-    let mut gain = HorNiceSlider::new(44, 226, 632, 24, "");
+    let mut gain = HorNiceSlider::new(44, 266, 632, 24, "");
     gain.set_bounds(-f64::from(MAX_GAIN_DB), MAX_GAIN_DB.into());
     gain.set_step(1., 10);
     gain.set_value(config.gain_db.into());
@@ -542,24 +607,25 @@ pub fn run() -> Result<()> {
     gain.set_tooltip(tr("gain_hint"));
     gain.set_trigger(CallbackTrigger::Changed);
     gain.emit(changed, ());
-    let mut reset = Button::new(550, 192, 126, 30, tr("reset_gain"));
+    let mut reset = Button::new(550, 232, 126, 30, tr("reset_gain"));
     let mut slider = gain.clone();
     reset.set_callback(move |_| {
         slider.set_value(0.);
         changed.send(());
     });
-    scale(251, &["−6", "−3", "0", "+3", "+6"]);
-    let mut peak_caption = caption(44, 292, 180, tr("peak"));
-    let mut limiting = caption(244, 292, 300, tr("limiting"));
+    scale(291, &["−6", "−3", "0", "+3", "+6"]);
+    let mut peak_caption = caption(44, 332, 180, tr("peak"));
+    let mut limiting = caption(244, 332, 300, tr("limiting"));
     limiting.set_align(Align::Inside | Align::Right);
     limiting.hide();
-    let mut peak_value = caption(546, 292, 130, "−∞ dBFS");
+    let mut peak_value = caption(546, 332, 130, "−∞ dBFS");
     peak_value.set_align(Align::Inside | Align::Right);
     let mut meter = peak_meter();
-    scale(342, &["−60", "−48", "−36", "−24", "−12", "0"]);
+    meter.resize(meter.x(), 364, meter.w(), meter.h());
+    scale(382, &["−60", "−48", "−36", "−24", "−12", "0"]);
     general.end();
 
-    let mut devices = Group::new(12, 44, 696, 340, tr("devices"));
+    let mut devices = Group::new(12, 44, 696, 400, tr("devices"));
     let mut enabled_label = caption(24, 54, 76, tr("enabled"));
     let mut name_label = caption(100, 54, 204, tr("name"));
     let mut kind_label = caption(314, 54, 138, tr("kind"));
@@ -607,9 +673,19 @@ pub fn run() -> Result<()> {
             monitor,
         }
     });
+    #[cfg(windows)]
+    let mut apply_label = Frame::new(24, 348, 668, 28, tr("apply"));
+    #[cfg(not(windows))]
     let mut apply_label = Frame::new(24, 332, 490, 30, tr("apply"));
     apply_label.set_align(Align::Inside | Align::Left);
+    #[cfg(windows)]
+    let mut refresh = Button::new(520, 384, 172, 30, tr("refresh"));
+    #[cfg(not(windows))]
     let mut refresh = Button::new(520, 332, 172, 30, tr("refresh"));
+    #[cfg(windows)]
+    let mut setup = Button::new(24, 384, 280, 30, tr("setup_cable"));
+    #[cfg(windows)]
+    setup.set_callback(|_| open_cable_setup());
     // Registry synchronization can take seconds on a stalled server. Keep
     // editing and audio controls available while discovery runs.
     let (found, scans) = std::sync::mpsc::channel();
@@ -617,13 +693,17 @@ pub fn run() -> Result<()> {
         button.deactivate();
         let found = found.clone();
         thread::spawn(move || {
-            let _ = found.send(graph::enumerate());
+            #[cfg(windows)]
+            let result = graph::enumerate().map(|nodes| (nodes, graph::cable_status().ok()));
+            #[cfg(not(windows))]
+            let result = graph::enumerate();
+            let _ = found.send(result);
         });
     });
     refresh.do_callback();
     devices.end();
 
-    let mut settings = Group::new(12, 44, 696, 340, tr("settings"));
+    let mut settings = Group::new(12, 44, 696, 400, tr("settings"));
     let mut language = selector(
         220,
         112,
@@ -654,7 +734,7 @@ pub fn run() -> Result<()> {
     settings.end();
     tabs.end();
     window.end();
-    window.size_range(720, 396, 720, 396);
+    window.size_range(720, 456, 720, 456);
 
     let show = MenuItem::new(tr("show"), true, None);
     let power = MenuItem::new(tr("power"), true, None);
@@ -678,12 +758,18 @@ pub fn run() -> Result<()> {
     window.show();
     let mut worker: Option<Worker> = None;
     let mut feedback: Option<Arc<Feedback>> = None;
-    let mut previous = (String::new(), 0);
+    let mut previous = (String::new(), 0, false, String::new());
     let mut display_db = FLOOR_DB;
     let mut below_floor = false;
     let mut limited_until = Instant::now();
     let mut overload_until = Instant::now();
     let mut save_at = None;
+    #[cfg(windows)]
+    let mut cable_ready = false;
+    #[cfg(windows)]
+    let mut cable_prompted = false;
+    #[cfg(windows)]
+    let mut last_cables = graph::CableStatus::default();
     let poll = Duration::from_millis(50);
     let mut next_poll = Instant::now() + poll;
     loop {
@@ -701,6 +787,31 @@ pub fn run() -> Result<()> {
         if let Ok(result) = scans.try_recv() {
             refresh.activate();
             match result {
+                #[cfg(windows)]
+                Ok((updated, status)) => {
+                    nodes = updated;
+                    if let Some(status) = status {
+                        last_cables = status;
+                        show_cable_rows(&mut rows, &last_cables);
+                        cable_ready = last_cables.outgoing.is_some();
+                        apply_label.set_label(tr(if cable_ready { "apply" } else { "no_cable" }));
+                        if !cable_ready && !cable_prompted {
+                            cable_prompted = true;
+                            let _ = tabs.set_value(&devices);
+                            if fltk::dialog::choice2_default(
+                                tr("no_cable"),
+                                tr("setup_later"),
+                                tr("setup_cable"),
+                                "",
+                            ) == Some(1)
+                            {
+                                open_cable_setup();
+                            }
+                        }
+                    }
+                    rebuild = true;
+                }
+                #[cfg(not(windows))]
                 Ok(updated) => {
                     nodes = updated;
                     rebuild = true;
@@ -713,6 +824,16 @@ pub fn run() -> Result<()> {
             while edits.recv().is_some() {}
             config.input = selected(input.value(), &inputs.keys);
             config.model = MODELS[model.value() as usize].to_string();
+            config.aec = aec_toggle.value();
+            config.aec_ref = selected(aec_ref.value(), &references.keys);
+            if config.aec != aec_ref.active() {
+                if config.aec {
+                    aec_ref.activate();
+                } else {
+                    aec_ref.deactivate();
+                }
+                aec_ref.redraw();
+            }
             if config.gain_db != gain.value() as f32 {
                 config.gain_db = gain.value() as f32;
                 gain_value.set_label(&format!("{:+.1} dB", config.gain_db));
@@ -754,9 +875,19 @@ pub fn run() -> Result<()> {
                 monitor_label.set_label(tr("monitor"));
                 apply_label.set_label(tr("apply"));
                 refresh.set_label(tr("refresh"));
+                #[cfg(windows)]
+                {
+                    setup.set_label(tr("setup_cable"));
+                    show_cable_rows(&mut rows, &last_cables);
+                    if !cable_ready {
+                        apply_label.set_label(tr("no_cable"));
+                    }
+                }
                 language.set_label(tr("language"));
                 theme.set_label(tr("theme"));
                 show_all.set_label(tr("show_all_devices"));
+                aec_toggle.set_label(tr("aec"));
+                aec_ref_label.set_label(tr("aec_ref"));
                 theme.clear();
                 theme.add_choice(tr("themes"));
                 theme.set_value(config.theme as i32);
@@ -784,7 +915,9 @@ pub fn run() -> Result<()> {
         if rebuild {
             inputs = device_list(&nodes, true, &config);
             outputs = device_list(&nodes, false, &config);
+            references = reference_list(&outputs, &config.aec_ref);
             populate(&mut input, tr("default"), &inputs, &config.input);
+            populate(&mut aec_ref, tr("default"), &references, &config.aec_ref);
             for (row, slot) in rows.iter_mut().zip(&config.slots) {
                 populate(&mut row.monitor, tr("off"), &outputs, &slot.monitor);
             }
@@ -824,7 +957,11 @@ pub fn run() -> Result<()> {
         }
         let warning = feedback.as_ref().and_then(|f| f.take_error());
         if worker.is_some()
-            && (!toggle.value() || previous.0 != config.input || previous.1 != model.value())
+            && (!toggle.value()
+                || previous.0 != config.input
+                || previous.1 != model.value()
+                || previous.2 != config.aec
+                || previous.3 != config.aec_ref)
         {
             drop(worker.take());
             feedback = None;
@@ -850,13 +987,19 @@ pub fn run() -> Result<()> {
             let source = (!config.input.is_empty()).then(|| config.input.clone());
             let devices = config.devices();
             let model_name = MODELS[m as usize];
+            let echo = graph::EchoSettings {
+                enabled: config.aec,
+                sink: (!config.aec_ref.is_empty() && config.aec_ref != DEFAULT_MONITOR)
+                    .then(|| config.aec_ref.clone()),
+            };
             let stop = Stop::default();
             let flag = stop.clone();
             let fb = Arc::new(Feedback::default());
             fb.set_gain(config.gain_db);
             let fb_thread = fb.clone();
             let thread = thread::spawn(move || {
-                let result = graph::live(source, devices, model_name, flag, fb_thread.clone());
+                let result =
+                    graph::live(source, devices, model_name, echo, flag, fb_thread.clone());
                 if let Err(e) = &result {
                     eprintln!("denoise-tray: {e:#}");
                     fb_thread.report_error(format!("{}: {e:#}", tr("audio")));
@@ -872,7 +1015,7 @@ pub fn run() -> Result<()> {
                 thread: Some(thread),
             });
             feedback = Some(fb);
-            previous = (config.input.clone(), m);
+            previous = (config.input.clone(), m, config.aec, config.aec_ref.clone());
             toggle.set_label(tr("stop"));
             if let Ok(tray) = &tray {
                 let _ = tray.set_icon(Some(icon(true)?));
@@ -957,6 +1100,19 @@ mod tests {
     }
 
     #[test]
+    fn aec_settings_round_trip_and_default_off() {
+        let load = |text: &str| Config::from_file(Ok(text.to_owned()));
+        assert!(!load("model=i10").aec);
+        assert!(load("model=i10").aec_ref.is_empty());
+        let config = load("aec=1\naec_ref=alsa_output.pci");
+        assert!(config.aec);
+        assert_eq!(config.aec_ref, "alsa_output.pci");
+        let saved = load(&config.serialize());
+        assert!(saved.aec);
+        assert_eq!(saved.aec_ref, "alsa_output.pci");
+    }
+
+    #[test]
     fn gain_round_trips_and_defaults_to_unity() {
         let load = |text: &str| Config::from_file(Ok(text.to_owned()));
         assert_eq!(load("model=i10").gain_db, 0.);
@@ -1006,6 +1162,7 @@ mod tests {
             label: label.into(),
             input: true,
             virtual_node: false,
+            monitor: false,
         };
         let nodes = [
             node("mic.a", "USB/Mic"),
@@ -1014,6 +1171,24 @@ mod tests {
         ];
         let list = device_list(&nodes, true, &Config::default());
         assert_eq!(list.labels, ["USB Mic", "Other", "USB Mic (2)"]);
+        let monitors = [Node {
+            name: "alsa_output.pci.monitor".into(),
+            label: "Built-in".into(),
+            input: true,
+            virtual_node: false,
+            monitor: true,
+        }];
+        assert!(device_list(&monitors, true, &Config::default())
+            .keys
+            .is_empty());
+        let shown = Config {
+            show_all_devices: true,
+            ..Config::default()
+        };
+        assert_eq!(
+            device_list(&monitors, true, &shown).labels,
+            ["Monitor: Built-in"]
+        );
         assert_eq!(selected(3, &list.keys), "mic.c");
         assert_eq!(selection_index(&list.keys, "mic.a"), 1);
     }
@@ -1025,6 +1200,7 @@ mod tests {
             label: "Virtual".into(),
             input: false,
             virtual_node: true,
+            monitor: false,
         }];
         let mut config = Config::default();
         assert_eq!(device_list(&nodes, false, &config).keys, [DEFAULT_MONITOR]);

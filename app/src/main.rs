@@ -3,7 +3,10 @@
     windows_subsystem = "windows"
 )]
 
+mod aec;
 mod audio;
+#[cfg(any(windows, test))]
+mod cables;
 #[cfg(feature = "desktop")]
 mod desktop;
 #[cfg(target_os = "linux")]
@@ -14,8 +17,6 @@ mod graph;
 mod lang;
 #[cfg(target_os = "linux")]
 mod processor;
-#[cfg(any(windows, test))]
-mod steam;
 use anyhow::{ensure, Result};
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use std::time::Instant;

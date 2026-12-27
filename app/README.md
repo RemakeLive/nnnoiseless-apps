@@ -1,24 +1,36 @@
 # denoise-tray
 
-## Windows x64 (draft)
+## Windows x64
 
-Experimental WASAPI support through CPAL. Hardware routing has not been validated. This draft requires the corresponding Steam virtual audio endpoints to be installed separately. It does not install drivers or change system defaults.
+WASAPI support through CPAL. Windows cannot create a virtual microphone without an audio driver, so the first-time setup is: install the app, then install [VB-Cable](https://vb-audio.com/Cable/) once. The app and `Install.cmd` do not bundle or silently install that driver. Steam Streaming Microphone and Speakers still work if they are already present.
 
-1. Run `mmsys.cpl`. On both Playback and Recording, right-click the device list, show disabled devices and enable both endpoints for each Steam driver you want to use. Keep your physical devices as the system defaults. Use **Refresh devices** after device changes.
-2. **Outgoing voice** — select a physical microphone and model in General. Enable **Steam Streaming Microphone** in Devices and press **Start**. In the call app choose **Steam Streaming Microphone** as the recording device. Check the input meter in the call app while speaking.
-3. **Incoming voice** — optionally enable **Steam Streaming Speakers** and choose physical headphones under **Monitor on**. Restart processing and select **Steam Streaming Speakers** for playback in the call app. **Off** processes the audio silently.
+### Install and use
 
-The draft supports one fixed device per direction. Stop and start processing to apply routing changes. The app resolves system defaults at startup of each stream and excludes the two Steam cables from physical device selections to prevent feedback. Settings and WASAPI endpoint IDs are stored in `%APPDATA%\denoise-tray.conf`. If an enabled route cannot open or a device disconnects, processing stops. Disable the affected row or reconnect the device and start again.
+1. Unpack `denoise-tray-v*-windows-x86_64.zip` and double-click `Install.cmd`. The script copies the app to `%LOCALAPPDATA%\denoise-tray`, adds a Start Menu shortcut, and opens the VB-Cable download page when no virtual cable is installed.
+2. On the VB-Cable page download the Windows driver pack, extract it, run `VBCABLE_Setup_x64.exe` as administrator, and reboot if Setup asks.
+3. Start **Denoised Microphone**. The first microphone row is enabled. Press **Start**. If Windows made CABLE Input or CABLE Output the default device, the app still uses a physical microphone and speakers.
+4. In Discord, Meet, Zoom or another call app, select the virtual microphone shown on **Devices** (usually **CABLE Output**). Leave the physical devices as the Windows defaults.
+
+**Install audio cable** on the Devices tab opens the same VB-Cable page. After the driver appears, press **Refresh devices**.
+
+One VB-Cable is enough for outgoing denoised speech. Incoming call audio needs a second cable: VB-Cable A+B or Steam Streaming Speakers. Enable the output row, choose headphones under **Monitor on**, restart processing, and select that second playback device in the call app. **Off** processes the audio silently.
+
+**Cancel PC echo** captures the selected playback device as a WASAPI loopback reference. If loopback cannot open, the microphone continues without cancellation.
+
+The app supports one fixed cable per direction. Stop and start processing to apply routing changes. Cable endpoints stay hidden from the physical device lists. Settings and WASAPI endpoint IDs are stored in `%APPDATA%\denoise-tray.conf`. If an enabled route cannot open or a device disconnects, processing stops. Disable the affected row or reconnect the device and start again.
+
+### Build and package
 
 Build from the repository root with stable Rust (x64 MSVC), Visual Studio C++ Build Tools, Windows SDK, Git and CMake 3.28 or newer.
 
 ```powershell
 cargo test --locked --manifest-path app/Cargo.toml
 cargo build --release --locked --manifest-path app/Cargo.toml
+powershell -File app\package-windows.ps1
 .\app\target\release\denoise-tray.exe
 ```
 
-The offline WAV command works without Steam. The live `--test` command requires Linux and PipeWire.
+The offline WAV command works without a virtual cable. The live `--test` command requires Linux and PipeWire.
 
 ## Linux with PipeWire
 
@@ -26,13 +38,15 @@ Linux noise suppression for calls on a PipeWire desktop. Choose a microphone and
 
 **Devices** manages up to six virtual devices. Names become PipeWire node descriptions. Multiple virtual microphones broadcast the same denoised input. Each virtual output processes call audio independently. Device edits take effect on the next start. **Refresh devices** rescans PipeWire in the background and preserves saved selections, including disconnected hardware.
 
+**Cancel PC echo** is off by default. When enabled, the app captures the selected playback sink monitor as a read-only reference and cancels that audio from the microphone before denoising. It does not create a playback sink or play the reference. **Reference** defaults to the system output. If the monitor cannot be opened, the microphone continues without cancellation. Changes apply on the next start.
+
 **Output gain** adjusts all virtual microphones and monitors while running, from −6 to +6 dB in 0.1 dB steps. **Reset gain** returns to 0 dB. Changes ramp over 5 ms. A separate peak limiter per stream adds 1 ms of lookahead. Below the limiting threshold +6 dB multiplies amplitude by about 2 and −6 dB halves it. The control acts after denoising and leaves hardware input volume unchanged.
 
 **Output peak** shows the loudest post-gain microphone sample since the previous 50 ms refresh, or the loudest virtual output when capture is off. The scale runs from −60 to 0 dBFS and decays between peaks. **Limiting peaks** means at least one stream needed attenuation to stay within full scale. Lower the gain if it lights often. **Overload** indicates the inference queue dropped audio. Select a lighter model such as RNNoise or disable unused outputs.
 
 Settings are saved to `$XDG_CONFIG_HOME/denoise-tray.conf` (or `~/.config/denoise-tray.conf`). Closing the window hides it if a tray host is available. The tray menu can show the window, toggle Start/Stop or quit.
 
-Language and theme changes take effect immediately. The input and monitor menus list PipeWire sources and sinks at launch. Labels use the node description, nickname or name, with numbers for duplicates. **Mostrar todos los dispositivos/Show all devices** includes nodes marked virtual. Saved selections stay visible and the app excludes its own virtual devices. The config stores PipeWire `node.name` values. Reselect any old ALSA entries marked unavailable.
+Language and theme changes take effect immediately. The input and monitor menus list PipeWire sources and sinks at launch. Labels use the node description, nickname or name, with numbers for duplicates. **Mostrar todos los dispositivos/Show all devices** includes nodes marked virtual. Sink monitor sources (`*.monitor`) stay hidden from the microphone list unless that option is on, and then they are labeled as monitors. Saved selections stay visible and the app excludes its own virtual devices. The config stores PipeWire `node.name` values. Reselect any old ALSA entries marked unavailable.
 
 - For outgoing speech, enable a microphone row, choose the physical input on General, and select the virtual microphone by name in the call application.
 - For incoming speech, enable an output row and select that virtual output in the call application. **Monitor on** offers **Off** (process without playback), **System default** (let PipeWire choose the playback device), or a specific device. The config stores these as an empty value, `@default`, or the device name. Avoid routing the monitor back into the virtual sink.
