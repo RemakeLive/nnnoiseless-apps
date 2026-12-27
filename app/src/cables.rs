@@ -118,6 +118,7 @@ fn complete(ends: &[CableEnd], pair: Pair) -> bool {
         && ends.iter().any(|end| end.pair == pair && !end.capture)
 }
 
+#[cfg(windows)]
 pub const VB_CABLE_URL: &str = "https://vb-audio.com/Cable/";
 
 #[cfg(test)]

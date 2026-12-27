@@ -549,7 +549,10 @@ pub fn run() -> Result<()> {
     let mut outputs = device_list(&nodes, false, &config);
     let mut references = reference_list(&outputs, &config.aec_ref);
     let mut window = Window::new(200, 200, 720, 456, tr("title"));
+    #[cfg(windows)]
     let mut tabs = Tabs::new(12, 12, 696, 432, "");
+    #[cfg(not(windows))]
+    let tabs = Tabs::new(12, 12, 696, 432, "");
     let mut general = Group::new(12, 44, 696, 400, tr("general"));
     let (changed, edits) = app::channel::<()>();
     config.theme.apply(defaults);
