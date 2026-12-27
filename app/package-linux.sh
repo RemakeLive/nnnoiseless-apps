@@ -14,10 +14,24 @@ trap 'rm -rf -- "$work"' EXIT
 mkdir -p "$work/$name/licenses"
 install -m755 "${CARGO_TARGET_DIR:-target}/release/denoise-tray" "$work/$name/"
 cp README.md LICENSE ../NOTICE ../COPYING "$work/$name/"
-cp ../web/public/licenses/{FastEnhancer-MIT.txt,models.txt} "$work/$name/licenses/"
+cp ../web/public/licenses/{FastEnhancer-MIT.txt,Voice-Isolator-Apache-2.0.txt,models.txt} "$work/$name/licenses/"
 tar -czf "$out/$name.tar.gz" -C "$work" "$name"
 mkdir "$work/check"
 tar -xzf "$out/$name.tar.gz" -C "$work/check"
+# Model notices must be self-contained in the extracted distribution.
+python3 - "$work/check/$name/licenses" <<'PY'
+import re
+import sys
+from pathlib import Path
+
+licenses = Path(sys.argv[1])
+notice = (licenses / "models.txt").read_text(encoding="utf-8")
+references = set(re.findall(r"[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*\.txt", notice))
+assert {"FastEnhancer-MIT.txt", "Voice-Isolator-Apache-2.0.txt"} <= references
+for name in references:
+    if not (licenses / name).is_file() or not (licenses / name).stat().st_size:
+        raise SystemExit(f"Missing model license notice in archive: {name}")
+PY
 python3 - "$work/input.wav" <<'PY'
 import sys
 import wave

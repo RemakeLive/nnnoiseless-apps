@@ -52,7 +52,7 @@ The archived results can be regenerated without a GPU or the training cache:
 python3 gpu/summary.py gpu/results
 ```
 
-To collect new measurements, build with a Vulkan SDK/driver available and use the exact validation cache from the [training guide](../../nnnoiseless-training/docs/training.md#prepare-the-original-cache). Verify the cache and model hashes before comparing. Adjust the ICD path to your installation, and write a separate output directory.
+To collect new measurements, build with a Vulkan SDK/driver available and use the exact validation cache from the [training guide](https://github.com/RemakeLive/nnnoiseless-training/blob/main/docs/training.md#prepare-the-original-cache). Verify the cache and model hashes before comparing. Adjust the ICD path to your installation, and write a separate output directory.
 
 ```bash
 set -o errexit -o pipefail
