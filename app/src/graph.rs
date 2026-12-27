@@ -1,5 +1,6 @@
 pub use crate::devices::enumerate;
 use crate::{
+    aec::EchoCanceller,
     audio::{peak, Feedback, Kind, MonitorTarget, Node, Stop, VirtualDevice},
     devices::{trace_enabled, AudioQueue, Fade, QueueStats, Session},
     dsp::Pipeline,
@@ -423,6 +424,7 @@ struct Hardware<'a> {
     endpoint: Endpoint<'a, HardwareData>,
     target: Option<Weak<Node>>,
     direction: Direction,
+    sink_monitor: bool,
     capture_ports: usize,
     waiting: Option<Instant>,
     retry_after: Option<Instant>,
@@ -431,6 +433,19 @@ struct Hardware<'a> {
 
 impl<'a> Hardware<'a> {
     fn open(session: &'a Session, direction: Direction, name: Option<&str>) -> Result<Self> {
+        Self::connect(session, direction, name, false)
+    }
+
+    fn open_monitor(session: &'a Session, sink: Option<&str>) -> Result<Self> {
+        Self::connect(session, Direction::Input, sink, true)
+    }
+
+    fn connect(
+        session: &'a Session,
+        direction: Direction,
+        name: Option<&str>,
+        sink_monitor: bool,
+    ) -> Result<Self> {
         let input = direction == Direction::Input;
         let mut props = properties! {
             "media.type"=>"Audio",
@@ -446,11 +461,14 @@ impl<'a> Hardware<'a> {
                 "denoise-tray-out"
             },
         );
+        if sink_monitor {
+            props.insert("stream.capture.sink", "true");
+        }
         let (target, flags) = if let Some(name) = name {
             props.insert("adapter.auto-port-config", PORTS);
             props.insert("node.autoconnect", "false");
             (
-                Some(session.target(name, input)?),
+                Some(session.target(name, if sink_monitor { false } else { input })?),
                 StreamFlags::DONT_RECONNECT,
             )
         } else {
@@ -458,7 +476,9 @@ impl<'a> Hardware<'a> {
         };
         let stream = StreamBox::new(
             &session.core,
-            if input {
+            if sink_monitor {
+                "denoise-tray reference"
+            } else if input {
                 "denoise-tray capture"
             } else {
                 "denoise-tray monitor"
@@ -513,12 +533,18 @@ impl<'a> Hardware<'a> {
             },
             target,
             direction,
+            sink_monitor,
             capture_ports: 0,
             links: BTreeMap::new(),
             waiting: None,
             retry_after: None,
             started: false,
         })
+    }
+
+    fn ready(&self) -> bool {
+        self.endpoint.stream.state() == StreamState::Streaming
+            && self.endpoint.data.borrow().configured
     }
 
     fn check(&mut self, session: &Session) -> Result<()> {
@@ -543,7 +569,12 @@ impl<'a> Hardware<'a> {
                 self.retry_after = Some(Instant::now() + Duration::from_millis(250));
             }
             if self.retry_after.is_none_or(|t| Instant::now() >= t) {
-                for pair @ (from, to) in session.direct_ports(stream.node_id(), target) {
+                let pairs = if self.sink_monitor {
+                    session.monitor_ports(stream.node_id(), target)
+                } else {
+                    session.direct_ports(stream.node_id(), target)
+                };
+                for pair @ (from, to) in pairs {
                     if let std::collections::btree_map::Entry::Vacant(entry) =
                         self.links.entry(pair)
                     {
@@ -635,10 +666,16 @@ fn check_registration(stream: &Stream, start: Instant) -> Result<()> {
     Ok(())
 }
 
+pub struct EchoSettings {
+    pub enabled: bool,
+    pub sink: Option<String>,
+}
+
 pub fn live(
     input: Option<String>,
     devices: Vec<VirtualDevice>,
     model: &str,
+    echo: EchoSettings,
     stop: Stop,
     feedback: Arc<Feedback>,
 ) -> Result<()> {
@@ -655,6 +692,23 @@ pub fn live(
                 None
             }
             Err(e) => return Err(e),
+        }
+    } else {
+        None
+    };
+    let mut reference = if echo.enabled && capture.is_some() {
+        match Hardware::open_monitor(&session, echo.sink.as_deref()) {
+            Ok(stream) => match EchoCanceller::new() {
+                Ok(aec) => Some((stream, aec)),
+                Err(e) => {
+                    feedback.report_error(format!("{}: {e:#}", tr("aec_error")));
+                    None
+                }
+            },
+            Err(e) => {
+                feedback.report_error(format!("{}: {e:#}", tr("aec_error")));
+                None
+            }
         }
     } else {
         None
@@ -694,6 +748,8 @@ pub fn live(
         }
     }
     let mut block = Vec::new();
+    let mut far = Vec::new();
+    let mut cancelled = Vec::new();
     let mut clean = Vec::new();
     let registration = Instant::now();
     if trace_enabled() {
@@ -712,6 +768,7 @@ pub fn live(
                 }
                 feedback.report_error(format!("{}\n{e:#}", tr("mic_fallback")));
                 capture = None;
+                reference = None;
                 sources.clear();
             }
         }
@@ -750,10 +807,37 @@ pub fn live(
         if let Some((stream, pipeline)) = &mut capture {
             stream.endpoint.data.borrow_mut().audio.drain(&mut block);
             normalize_capture(&mut block, stream.capture_ports);
+            let mut reference_failed = false;
+            let input = if let Some((monitor, aec)) = reference.as_mut() {
+                match monitor.check(&session) {
+                    Ok(()) if monitor.ready() => {
+                        monitor.endpoint.data.borrow_mut().audio.drain(&mut far);
+                        normalize_capture(&mut far, monitor.capture_ports);
+                        aec.process(&block, Some(&far), &mut cancelled);
+                    }
+                    Ok(()) => {
+                        // Until format negotiation and linking finish, forward
+                        // the mic without teaching AEC against absent playback.
+                        monitor.endpoint.data.borrow_mut().audio.drain(&mut far);
+                        aec.process(&block, None, &mut cancelled);
+                    }
+                    Err(e) => {
+                        feedback.report_error(format!("{}: {e:#}", tr("aec_error")));
+                        aec.process(&block, None, &mut cancelled);
+                        reference_failed = true;
+                    }
+                }
+                &cancelled
+            } else {
+                &block
+            };
+            if reference_failed {
+                reference = None;
+            }
             // Each virtual mic may connect at a different time. Skip older
             // audio without resetting the model shared by existing clients.
             let backlog = pipeline.backlog();
-            pipeline.update(&block, &mut clean)?;
+            pipeline.update(input, &mut clean)?;
             if pipeline.take_dropped() {
                 feedback.overloaded.store(true, Ordering::Relaxed);
             }

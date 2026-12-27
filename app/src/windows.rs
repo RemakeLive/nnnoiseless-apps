@@ -1,9 +1,10 @@
-//! WASAPI routes for the two installed Steam virtual cables.
+//! WASAPI routes through an installed virtual cable such as VB-Cable.
 use crate::{
+    aec::EchoCanceller,
     audio::{peak, Feedback, Kind, MonitorTarget, Node, Stop, VirtualDevice},
+    cables::{self, CableEnd, Pair},
     dsp::Pipeline,
     lang::tr,
-    steam::{self, MIC, SPEAKERS},
 };
 use anyhow::{bail, ensure, Context, Result};
 use cpal::{
@@ -18,10 +19,21 @@ use std::{
     time::Duration,
 };
 
+pub struct EchoSettings {
+    pub enabled: bool,
+    pub sink: Option<String>,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct CableStatus {
+    pub outgoing: Option<String>,
+    pub incoming: Option<String>,
+}
+
 struct Endpoint {
     device: Device,
     node: Node,
-    cable: Option<&'static str>,
+    cable: Option<CableEnd>,
 }
 
 fn endpoints() -> Result<Vec<Endpoint>> {
@@ -30,12 +42,14 @@ fn endpoints() -> Result<Vec<Endpoint>> {
         let (Ok(id), Ok(desc)) = (device.id(), device.description()) else {
             continue;
         };
-        let cable = steam::identify(desc.driver(), desc.name());
+        let input = device.supports_input();
+        let cable = cables::classify(desc.driver(), desc.name(), input);
         let node = Node {
             name: id.to_string(),
             label: desc.name().to_owned(),
-            input: device.supports_input(),
+            input,
             virtual_node: cable.is_some(),
+            monitor: false,
         };
         list.push(Endpoint {
             device,
@@ -44,6 +58,31 @@ fn endpoints() -> Result<Vec<Endpoint>> {
         });
     }
     Ok(list)
+}
+
+fn ends(list: &[Endpoint]) -> Vec<CableEnd> {
+    list.iter().filter_map(|endpoint| endpoint.cable).collect()
+}
+
+pub fn cable_status() -> Result<CableStatus> {
+    let list = endpoints()?;
+    let ends = ends(&list);
+    let outgoing = cables::pick_outgoing(&ends);
+    let incoming = cables::pick_incoming(&ends, outgoing);
+    Ok(CableStatus {
+        outgoing: outgoing.and_then(|pair| user_label(&list, pair, true)),
+        incoming: incoming.and_then(|pair| user_label(&list, pair, false)),
+    })
+}
+
+fn user_label(list: &[Endpoint], pair: Pair, capture: bool) -> Option<String> {
+    list.iter()
+        .find(|endpoint| {
+            endpoint
+                .cable
+                .is_some_and(|end| end.pair == pair && end.capture == capture)
+        })
+        .map(|endpoint| endpoint.node.label.clone())
 }
 
 pub fn enumerate() -> Result<Vec<Node>> {
@@ -58,35 +97,48 @@ pub fn enumerate() -> Result<Vec<Node>> {
 // change cannot redirect a live stream into its own virtual cable.
 fn physical(list: &[Endpoint], input: bool, selected: Option<String>) -> Result<&Device> {
     let missing = tr(if input { "no_input" } else { "no_output" });
-    let id = match selected {
-        Some(id) => id,
-        None => {
-            let host = cpal::default_host();
-            let default = if input {
-                host.default_input_device()
-            } else {
-                host.default_output_device()
-            };
-            default.context(missing)?.id()?.to_string()
-        }
+    if let Some(id) = selected {
+        let endpoint = list
+            .iter()
+            .find(|e| e.node.input == input && e.node.name == id)
+            .context(missing)?;
+        ensure!(endpoint.cable.is_none(), tr("cable_loop"));
+        return Ok(&endpoint.device);
+    }
+    let host = cpal::default_host();
+    let default = if input {
+        host.default_input_device()
+    } else {
+        host.default_output_device()
     };
-    let endpoint = list
-        .iter()
-        .find(|e| e.node.input == input && e.node.name == id)
-        .context(missing)?;
-    ensure!(endpoint.cable.is_none(), tr("steam_loop"));
-    Ok(&endpoint.device)
+    if let Some(device) = default {
+        if let Ok(id) = device.id() {
+            let id = id.to_string();
+            if let Some(endpoint) = list
+                .iter()
+                .find(|e| e.node.input == input && e.node.name == id && e.cable.is_none())
+            {
+                return Ok(&endpoint.device);
+            }
+        }
+    }
+    // VB-Cable often becomes the Windows default after setup. Keep using a
+    // physical jack so install-and-use still captures the real microphone.
+    list.iter()
+        .find(|e| e.node.input == input && e.cable.is_none())
+        .map(|e| &e.device)
+        .context(missing)
 }
 
-fn cable<'a>(list: &'a [Endpoint], name: &str, input: bool) -> Result<&'a Device> {
-    let find = |direction| {
-        list.iter()
-            .find(|e| e.cable == Some(name) && e.node.input == direction)
-    };
-    ensure!(find(!input).is_some(), "{}: {name}", tr("steam_missing"));
-    find(input)
-        .map(|e| &e.device)
-        .with_context(|| format!("{}: {name}", tr("steam_missing")))
+fn cable_device(list: &[Endpoint], pair: Pair, capture: bool) -> Result<&Device> {
+    list.iter()
+        .find(|endpoint| {
+            endpoint
+                .cable
+                .is_some_and(|end| end.pair == pair && end.capture == capture)
+        })
+        .map(|endpoint| &endpoint.device)
+        .with_context(|| tr("cable_missing").to_owned())
 }
 
 fn errors(feedback: Arc<Feedback>, stop: Stop) -> impl FnMut(cpal::Error) {
@@ -188,14 +240,22 @@ macro_rules! stream {
     }
 }
 
+type EchoReference = (Consumer<f32>, EchoCanceller, Option<Resampler>);
+
 struct Route {
     _capture: Stream,
     _playback: Option<Stream>,
+    _loopback: Option<Stream>,
     input: Consumer<f32>,
     output: Option<Producer<f32>>,
     pipeline: Pipeline,
+    mic_to_aec: Option<Resampler>,
     converter: Option<Resampler>,
+    echo: Option<EchoReference>,
     block: [f32; 2048],
+    mic48: Vec<f32>,
+    far: Vec<f32>,
+    cancelled: Vec<f32>,
     clean: Vec<f32>,
     converted: Vec<f32>,
 }
@@ -206,12 +266,28 @@ impl Route {
         output: Option<&Device>,
         model: &str,
         slot: usize,
+        echo: Option<&Device>,
         feedback: Arc<Feedback>,
         stop: Stop,
     ) -> Result<Self> {
         let config = input.default_input_config()?;
         let rate = config.sample_rate();
-        let pipeline = Pipeline::new(model, rate)?;
+        let (loopback, echo) = if let Some(device) = echo {
+            match open_reference(device, feedback.clone(), stop.clone()) {
+                Ok((stream, reference)) => (Some(stream), Some(reference)),
+                Err(e) => {
+                    feedback.report_error(format!("{}: {e:#}", tr("aec_error")));
+                    (None, None)
+                }
+            }
+        } else {
+            (None, None)
+        };
+        // Pipeline always emits 48 kHz. AEC also runs at 48 kHz, so resample
+        // the microphone before cancellation when the capture rate differs.
+        let pipeline = Pipeline::new(model, if echo.is_some() { 48000 } else { rate })?;
+        let mic_to_aec =
+            (echo.is_some() && rate != 48000).then(|| Resampler::new(rate as f64, 48000., 1));
         let (tx, rx) = RingBuffer::new(rate as usize / 5);
         let capture = stream!(capture, input, config, tx, feedback.clone(), stop.clone())?;
         let mut converter = None;
@@ -224,7 +300,15 @@ impl Route {
             }
             let (tx, rx) = RingBuffer::new(rate as usize / 5);
             output_queue = Some(tx);
-            let stream = stream!(playback, device, config, rx, feedback, stop, slot)?;
+            let stream = stream!(
+                playback,
+                device,
+                config,
+                rx,
+                feedback.clone(),
+                stop.clone(),
+                slot
+            )?;
             stream.play()?;
             Some(stream)
         } else {
@@ -234,11 +318,17 @@ impl Route {
         Ok(Self {
             _capture: capture,
             _playback: playback,
+            _loopback: loopback,
             input: rx,
             output: output_queue,
             pipeline,
+            mic_to_aec,
             converter,
+            echo,
             block: [0.; 2048],
+            mic48: Vec::new(),
+            far: Vec::new(),
+            cancelled: Vec::new(),
             clean: Vec::new(),
             converted: Vec::new(),
         })
@@ -249,8 +339,36 @@ impl Route {
         if block.is_empty() {
             return Ok(None);
         }
+        let denoised = if let Some((reference, aec, converter)) = &mut self.echo {
+            self.far.clear();
+            let mut scratch = [0.; 2048];
+            loop {
+                let (chunk, _) = reference.pop_partial_slice(&mut scratch);
+                if chunk.is_empty() {
+                    break;
+                }
+                if let Some(converter) = converter {
+                    converter.process(chunk, &mut self.far);
+                } else {
+                    self.far.extend_from_slice(chunk);
+                }
+            }
+            self.mic48.clear();
+            if let Some(resample) = &mut self.mic_to_aec {
+                resample.process(block, &mut self.mic48);
+            } else {
+                self.mic48.extend_from_slice(block);
+            }
+            aec.process(&self.mic48, Some(&self.far), &mut self.cancelled);
+            if self.cancelled.is_empty() {
+                return Ok(None);
+            }
+            self.cancelled.as_slice()
+        } else {
+            block
+        };
         self.clean.clear();
-        self.pipeline.push(block, false, &mut self.clean)?;
+        self.pipeline.push(denoised, false, &mut self.clean)?;
         if self.clean.is_empty() {
             return Ok(None);
         }
@@ -274,30 +392,77 @@ impl Route {
     }
 }
 
+fn open_reference(
+    device: &Device,
+    feedback: Arc<Feedback>,
+    stop: Stop,
+) -> Result<(Stream, EchoReference)> {
+    // WASAPI loopback: CPAL enables LOOPBACK when an output device is opened
+    // as an input stream. Render endpoints do not expose an input config.
+    ensure!(
+        device.supports_output(),
+        "echo reference must be a playback device"
+    );
+    let config = device.default_output_config()?;
+    let rate = config.sample_rate();
+    let (tx, rx) = RingBuffer::new(rate as usize / 5);
+    let stream = stream!(capture, device, config, tx, feedback, stop)?;
+    stream.play()?;
+    let converter = (rate != 48000).then(|| Resampler::new(rate as f64, 48000., 1));
+    Ok((stream, (rx, EchoCanceller::new()?, converter)))
+}
+
 pub fn live(
     input: Option<String>,
     devices: Vec<VirtualDevice>,
     model: &str,
+    echo: EchoSettings,
     stop: Stop,
     feedback: Arc<Feedback>,
 ) -> Result<()> {
     ensure!(!devices.is_empty(), tr("empty"));
     let list = endpoints()?;
+    let ends = ends(&list);
+    let outgoing = cables::pick_outgoing(&ends);
+    let incoming = cables::pick_incoming(&ends, outgoing);
+    if devices
+        .iter()
+        .any(|device| matches!(device.kind, Kind::Mic))
+        && outgoing.is_none()
+    {
+        bail!("{}", tr("no_cable"));
+    }
     let mut routes = Vec::new();
     for device in devices {
-        let (source, target) = match device.kind {
-            Kind::Mic => (
-                physical(&list, true, input.clone())?,
-                Some(cable(&list, MIC, false)?),
-            ),
+        let (source, target, mic_route) = match device.kind {
+            Kind::Mic => {
+                let pair = outgoing.context(tr("no_cable"))?;
+                (
+                    physical(&list, true, input.clone())?,
+                    Some(cable_device(&list, pair, false)?),
+                    true,
+                )
+            }
             Kind::Sink(monitor) => {
+                let pair = incoming.context(tr("cable_missing"))?;
                 let target = match monitor {
                     MonitorTarget::Off => None,
                     MonitorTarget::SystemDefault => Some(physical(&list, false, None)?),
                     MonitorTarget::Device(id) => Some(physical(&list, false, Some(id))?),
                 };
-                (cable(&list, SPEAKERS, true)?, target)
+                (cable_device(&list, pair, true)?, target, false)
             }
+        };
+        let reference = if mic_route && echo.enabled {
+            match physical(&list, false, echo.sink.clone().filter(|id| !id.is_empty())) {
+                Ok(device) => Some(device),
+                Err(e) => {
+                    feedback.report_error(format!("{}: {e:#}", tr("aec_error")));
+                    None
+                }
+            }
+        } else {
+            None
         };
         routes.push(
             Route::open(
@@ -305,6 +470,7 @@ pub fn live(
                 target,
                 model,
                 device.slot - 1,
+                reference,
                 feedback.clone(),
                 stop.clone(),
             )
