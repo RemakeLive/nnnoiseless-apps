@@ -1,3 +1,4 @@
+mod aec;
 #[cfg(feature = "desktop")]
 mod desktop;
 mod devices;
