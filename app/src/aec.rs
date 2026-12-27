@@ -59,6 +59,16 @@ impl EchoCanceller {
         };
         self.mic.extend_from_slice(mic);
         self.far.extend_from_slice(reference);
+        // Playback can start before the microphone. Advance AEC on those
+        // render frames so a later mic batch is not paired with stale audio.
+        while self.mic.len() < FRAME && self.far.len() >= FRAME {
+            let _ = self.apm.set_stream_delay_ms(40);
+            let render_src = &self.far[..FRAME];
+            let _ = self
+                .apm
+                .process_render_f32(&[render_src], &mut [&mut self.render]);
+            self.far.drain(..FRAME);
+        }
         let mut processed = 0;
         while self.mic.len() - processed >= FRAME {
             let end = processed + FRAME;
@@ -167,6 +177,33 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn reference_ahead_of_the_microphone_does_not_shift_later_cancellation() {
+        let lead = FRAME * 12;
+        let len = FRAME * 400;
+        let far = speech(lead + len, 140.0, 11);
+        let delay = 40 * RATE as usize / 1000;
+        let mut mic = vec![0.0; len];
+        for i in delay..len {
+            mic[i] = 0.55 * far[lead + i - delay];
+        }
+        let mut aec = EchoCanceller::new().unwrap();
+        let mut out = Vec::new();
+        aec.process(&[], Some(&far[..lead]), &mut out);
+        assert!(out.is_empty());
+        let mut cancelled = Vec::new();
+        for (m, f) in mic.chunks(FRAME).zip(far[lead..].chunks(FRAME)) {
+            aec.process(m, Some(f), &mut out);
+            cancelled.extend_from_slice(&out);
+        }
+        let skip = RATE as usize * 2;
+        let attenuation = erle(&mic[skip..], &cancelled[skip..]);
+        assert!(
+            attenuation > 18.0,
+            "reference lead left echo attenuation at {attenuation:.2} dB"
+        );
     }
 
     #[test]
