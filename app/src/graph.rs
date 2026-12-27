@@ -540,6 +540,11 @@ impl<'a> Hardware<'a> {
         })
     }
 
+    fn ready(&self) -> bool {
+        self.endpoint.stream.state() == StreamState::Streaming
+            && self.endpoint.data.borrow().configured
+    }
+
     fn check(&mut self, session: &Session) -> Result<()> {
         check(&self.endpoint.stream)?;
         let stream = &self.endpoint.stream;
@@ -782,6 +787,7 @@ pub fn live(
                 }
                 feedback.report_error(format!("{}\n{e:#}", tr("mic_fallback")));
                 capture = None;
+                reference = None;
                 sources.clear();
             }
         }
@@ -820,22 +826,33 @@ pub fn live(
         if let Some((stream, pipeline)) = &mut capture {
             stream.endpoint.data.borrow_mut().audio.drain(&mut block);
             normalize_capture(&mut block, stream.capture_ports);
-            let mut cancelled_ready = false;
-            if let Some((monitor, aec)) = reference.as_mut() {
+            let mut reference_failed = false;
+            let input = if let Some((monitor, aec)) = reference.as_mut() {
                 match monitor.check(&session) {
-                    Ok(()) => {
+                    Ok(()) if monitor.ready() => {
                         monitor.endpoint.data.borrow_mut().audio.drain(&mut far);
                         normalize_capture(&mut far, monitor.capture_ports);
                         aec.process(&block, Some(&far), &mut cancelled);
-                        cancelled_ready = true;
                     }
-                    Err(e) => feedback.report_error(format!("{}: {e:#}", tr("aec_error"))),
+                    Ok(()) => {
+                        // Until format negotiation and linking finish, forward
+                        // the mic without teaching AEC against absent playback.
+                        monitor.endpoint.data.borrow_mut().audio.drain(&mut far);
+                        aec.process(&block, None, &mut cancelled);
+                    }
+                    Err(e) => {
+                        feedback.report_error(format!("{}: {e:#}", tr("aec_error")));
+                        aec.process(&block, None, &mut cancelled);
+                        reference_failed = true;
+                    }
                 }
-            }
-            if reference.is_some() && !cancelled_ready {
+                &cancelled
+            } else {
+                &block
+            };
+            if reference_failed {
                 reference = None;
             }
-            let input = if cancelled_ready { &cancelled } else { &block };
             // Each virtual mic may connect at a different time. Skip older
             // audio without resetting the model shared by existing clients.
             let backlog = pipeline.backlog();

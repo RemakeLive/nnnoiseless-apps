@@ -50,36 +50,41 @@ impl EchoCanceller {
     pub fn process(&mut self, mic: &[f32], reference: Option<&[f32]>, out: &mut Vec<f32>) {
         out.clear();
         let Some(reference) = reference else {
-            self.mic.clear();
+            // Pending sub-frame capture must not disappear when the
+            // monitor is disconnected or temporarily unavailable.
+            out.append(&mut self.mic);
             self.far.clear();
             out.extend_from_slice(mic);
             return;
         };
         self.mic.extend_from_slice(mic);
         self.far.extend_from_slice(reference);
-        while self.mic.len() >= FRAME {
-            if self.far.len() < FRAME {
-                self.far.resize(FRAME, 0.);
+        let mut processed = 0;
+        while self.mic.len() - processed >= FRAME {
+            let end = processed + FRAME;
+            if self.far.len() < end {
+                self.far.resize(end, 0.);
             }
             let _ = self.apm.set_stream_delay_ms(40);
-            let render_src = self.far[..FRAME].to_vec();
-            let capture_src = self.mic[..FRAME].to_vec();
+            let render_src = &self.far[processed..end];
+            let capture_src = &self.mic[processed..end];
             if self
                 .apm
-                .process_render_f32(&[&render_src], &mut [&mut self.render])
+                .process_render_f32(&[render_src], &mut [&mut self.render])
                 .is_err()
                 || self
                     .apm
-                    .process_capture_f32(&[&capture_src], &mut [&mut self.capture])
+                    .process_capture_f32(&[capture_src], &mut [&mut self.capture])
                     .is_err()
             {
-                out.extend_from_slice(&capture_src);
+                out.extend_from_slice(capture_src);
             } else {
                 out.extend_from_slice(&self.capture);
             }
-            self.mic.drain(..FRAME);
-            self.far.drain(..FRAME);
+            processed = end;
         }
+        self.mic.drain(..processed);
+        self.far.drain(..processed);
         // Keep reference that still belongs to pending microphone audio.
         // Drop only surplus playback that arrived ahead of the mic.
         let keep = self.mic.len().saturating_add(REF_LIMIT);
@@ -162,6 +167,21 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn losing_reference_flushes_pending_microphone_samples_in_order() {
+        let mut aec = EchoCanceller::new().unwrap();
+        let before = vec![0.25; FRAME - 1];
+        let after = vec![-0.125; 37];
+        let mut out = Vec::new();
+        aec.process(&before, Some(&before), &mut out);
+        assert!(out.is_empty());
+        aec.process(&after, None, &mut out);
+        let expected: Vec<_> = before.into_iter().chain(after).collect();
+        assert_eq!(out, expected);
+        aec.process(&[0.5], None, &mut out);
+        assert_eq!(out, [0.5]);
     }
 
     #[test]
