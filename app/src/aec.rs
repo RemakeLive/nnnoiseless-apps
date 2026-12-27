@@ -6,8 +6,6 @@ use sonora::{AudioProcessing, Config, StreamConfig};
 
 pub const FRAME: usize = 480;
 const RATE: u32 = 48_000;
-// Drop stale reference audio instead of letting the canceller drift behind.
-const REF_LIMIT: usize = FRAME * 12;
 
 pub struct EchoCanceller {
     apm: AudioProcessing,
@@ -45,8 +43,8 @@ impl EchoCanceller {
     /// Cancel echo in `mic` using the playback reference.
     ///
     /// `reference = None` means the monitor stream is missing: microphone
-    /// samples pass through immediately. An empty slice is treated as silence
-    /// so a quiet PC cannot stall or mute the microphone.
+    /// samples pass through immediately. An empty slice means no new render
+    /// samples arrived this iteration; capture must never wait for playback.
     pub fn process(&mut self, mic: &[f32], reference: Option<&[f32]>, out: &mut Vec<f32>) {
         out.clear();
         let Some(reference) = reference else {
@@ -59,48 +57,40 @@ impl EchoCanceller {
         };
         self.mic.extend_from_slice(mic);
         self.far.extend_from_slice(reference);
-        // Playback can start before the microphone. Advance AEC on those
-        // render frames so a later mic batch is not paired with stale audio.
-        while self.mic.len() < FRAME && self.far.len() >= FRAME {
-            let _ = self.apm.set_stream_delay_ms(40);
-            let render_src = &self.far[..FRAME];
-            let _ = self
-                .apm
-                .process_render_f32(&[render_src], &mut [&mut self.render]);
-            self.far.drain(..FRAME);
-        }
-        let mut processed = 0;
-        while self.mic.len() - processed >= FRAME {
-            let end = processed + FRAME;
-            if self.far.len() < end {
-                self.far.resize(end, 0.);
-            }
-            let _ = self.apm.set_stream_delay_ms(40);
-            let render_src = &self.far[processed..end];
-            let capture_src = &self.mic[processed..end];
-            if self
-                .apm
-                .process_render_f32(&[render_src], &mut [&mut self.render])
-                .is_err()
-                || self
+        let mut mic_processed = 0;
+        let mut far_processed = 0;
+        // When both streams provide batches, preserve their interleaved
+        // frame order. When only one supplies data, advance it independently:
+        // AEC3 owns render history and delay alignment, not our input FIFO.
+        while self.mic.len() - mic_processed >= FRAME || self.far.len() - far_processed >= FRAME {
+            let mut render_ok = true;
+            if self.far.len() - far_processed >= FRAME {
+                let end = far_processed + FRAME;
+                render_ok = self
                     .apm
-                    .process_capture_f32(&[capture_src], &mut [&mut self.capture])
-                    .is_err()
-            {
-                out.extend_from_slice(capture_src);
-            } else {
-                out.extend_from_slice(&self.capture);
+                    .process_render_f32(&[&self.far[far_processed..end]], &mut [&mut self.render])
+                    .is_ok();
+                far_processed = end;
             }
-            processed = end;
+            if self.mic.len() - mic_processed >= FRAME {
+                let end = mic_processed + FRAME;
+                let capture_src = &self.mic[mic_processed..end];
+                let _ = self.apm.set_stream_delay_ms(40);
+                if !render_ok
+                    || self
+                        .apm
+                        .process_capture_f32(&[capture_src], &mut [&mut self.capture])
+                        .is_err()
+                {
+                    out.extend_from_slice(capture_src);
+                } else {
+                    out.extend_from_slice(&self.capture);
+                }
+                mic_processed = end;
+            }
         }
-        self.mic.drain(..processed);
-        self.far.drain(..processed);
-        // Keep reference that still belongs to pending microphone audio.
-        // Drop only surplus playback that arrived ahead of the mic.
-        let keep = self.mic.len().saturating_add(REF_LIMIT);
-        if self.far.len() > keep {
-            self.far.drain(..self.far.len() - keep);
-        }
+        self.mic.drain(..mic_processed);
+        self.far.drain(..far_processed);
     }
 }
 
@@ -273,6 +263,55 @@ mod tests {
             rms(&raw[raw_skip..]) > 3.0 * rms(&denoised[den_skip..]),
             "AEC before the denoiser should leave less residual echo than the denoiser alone"
         );
+    }
+
+    #[test]
+    fn reference_leading_capture_does_not_keep_a_permanent_backlog() {
+        let len = FRAME * 400;
+        let lead = FRAME * 12;
+        let delay = FRAME * 4;
+        let far = speech(len, 140.0, 11);
+        let mic: Vec<_> = (lead..len).map(|i| 0.55 * far[i - delay]).collect();
+        let mut aec = EchoCanceller::new().unwrap();
+        let mut frame = Vec::new();
+        // Render is already playing while the microphone negotiates.
+        for f in far[..lead].chunks(FRAME) {
+            aec.process(&[], Some(f), &mut frame);
+            assert!(frame.is_empty());
+            assert!(
+                aec.far.len() < FRAME,
+                "complete render frames must be submitted without capture"
+            );
+        }
+        let mut out = Vec::new();
+        for (m, f) in mic.chunks(FRAME).zip(far[lead..].chunks(FRAME)) {
+            aec.process(m, Some(f), &mut frame);
+            out.extend_from_slice(&frame);
+        }
+        assert_eq!(out.len(), mic.len());
+        let skip = RATE as usize * 2;
+        let attenuation = erle(&mic[skip..], &out[skip..]);
+        assert!(
+            attenuation > 18.0,
+            "leading render ERLE: {attenuation:.2} dB"
+        );
+    }
+
+    #[test]
+    fn incomplete_render_is_retained_without_stalling_capture() {
+        let mut aec = EchoCanceller::new().unwrap();
+        let mic = speech(FRAME * 4, 200.0, 7);
+        let far = speech(FRAME, 140.0, 11);
+        let mut frame = Vec::new();
+        aec.process(&mic[..FRAME], Some(&far[..FRAME - 1]), &mut frame);
+        assert_eq!(frame.len(), FRAME);
+        assert_eq!(aec.far, &far[..FRAME - 1]);
+        aec.process(&[], Some(&far[FRAME - 1..]), &mut frame);
+        assert!(frame.is_empty());
+        assert!(aec.far.is_empty());
+        aec.process(&mic[FRAME..], Some(&[]), &mut frame);
+        assert_eq!(frame.len(), mic.len() - FRAME);
+        assert!(frame.iter().all(|sample| sample.is_finite()));
     }
 
     #[test]
