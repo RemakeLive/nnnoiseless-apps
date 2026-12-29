@@ -1,4 +1,5 @@
 # Run after cargo build --locked --release on an x86_64 Windows host.
+param([string]$Iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
@@ -68,9 +69,23 @@ try {
         throw "setup did not install denoise-tray.exe"
     }
 
-    $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLowerInvariant()
+    $driverZip = Join-Path $work "VBCABLE_Driver_Pack46.zip"
+    $driverDir = Join-Path $work "driver"
+    $url = "https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack46.zip"
+    Invoke-WebRequest -UseBasicParsing $url -OutFile $driverZip -TimeoutSec 90
+    if ((Get-FileHash $driverZip).Hash -ne "bc44e8974191a5a2427d6c979e2dab08dbb09925f3f435dfa2f0ba3e45b6eb90") {
+        throw "Unexpected VB-CABLE package hash"
+    }
+    Expand-Archive -Path $driverZip -DestinationPath $driverDir
+    & $Iscc /Qp "/DVersion=$version" "/DStage=$stage" "/DCableDir=$driverDir" windows.iss
+    if ($LASTEXITCODE -ne 0) { throw "Inno Setup compilation failed" }
+    $installer = Join-Path $out "$name-Setup.exe"
+    if (-not (Test-Path $installer)) { throw "Missing $installer" }
+
     $sums = Join-Path $out "$tag-SHA256SUMS.txt"
-    "$hash  $name.zip" | Set-Content -Encoding ascii $sums
+    Get-FileHash -Algorithm SHA256 -Path $zip, $installer | ForEach-Object {
+        "$($_.Hash.ToLowerInvariant())  $(Split-Path -Leaf $_.Path)"
+    } | Set-Content -Encoding ascii $sums
     Write-Host "Wrote $zip"
 } finally {
     if (Test-Path $work) { Remove-Item -Recurse -Force $work }

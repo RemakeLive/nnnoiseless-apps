@@ -2,16 +2,15 @@
 
 ## Windows x64
 
-WASAPI support through CPAL. Windows cannot create a virtual microphone without an audio driver, so the first-time setup is: install the app, then install [VB-Cable](https://vb-audio.com/Cable/) once. The app and `Install.cmd` do not bundle or silently install that driver. Steam Streaming Microphone and Speakers still work if they are already present.
-
 ### Install and use
 
-1. Unpack `denoise-tray-v*-windows-x86_64.zip` and double-click `Install.cmd`. The script copies the app to `%LOCALAPPDATA%\denoise-tray`, adds a Start Menu shortcut, and opens the VB-Cable download page when no virtual cable is installed.
-2. On the VB-Cable page download the Windows driver pack, extract it, run `VBCABLE_Setup_x64.exe` as administrator, and reboot if Setup asks.
-3. Start **Denoised Microphone**. The first microphone row is enabled. Press **Start**. If Windows made CABLE Input or CABLE Output the default device, the app still uses a physical microphone and speakers.
-4. In Discord, Meet, Zoom or another call app, select the virtual microphone shown on **Devices** (usually **CABLE Output**). Leave the physical devices as the Windows defaults.
+1. Run **denoise-tray-v…-windows-x86_64-Setup.exe** and click **Install**. Setup uses an existing complete VB-CABLE or Steam Streaming Microphone pair when available.
+2. If prompted, approve the included VB-Audio installer, click **Install Driver**, finish setup and restart Windows. The app opens once at sign-in and starts filtering when the cable is ready. With an existing cable, leave the start option checked on the last page.
+3. In your call app choose the microphone shown on **Devices** (usually **CABLE Output**). Keep your physical microphone and speakers as Windows defaults.
 
-**Install audio cable** on the Devices tab opens the same VB-Cable page. After the driver appears, press **Refresh devices**.
+[VB-CABLE](https://www.vb-cable.com) by VB-Audio is donationware. All contributions are welcome. [Licensing and distribution](https://vb-audio.com/Services/licensing.htm). Uninstalling the app leaves the shared driver installed.
+
+If the cable is disabled, enable both ends in Windows Sound settings, then press **Refresh devices**. The optional portable ZIP still uses manual driver installation. Silent Setup installs only the app.
 
 One VB-Cable is enough for outgoing denoised speech. Incoming call audio needs a second cable: VB-Cable A+B or Steam Streaming Speakers. Enable the output row, choose headphones under **Monitor on**, restart processing, and select that second playback device in the call app. **Off** processes the audio silently.
 
@@ -21,7 +20,7 @@ The app supports one fixed cable per direction. Stop and start processing to app
 
 ### Build and package
 
-Build from the repository root with stable Rust (x64 MSVC), Visual Studio C++ Build Tools, Windows SDK, Git and CMake 3.28 or newer.
+Build from the repository root with stable Rust (x64 MSVC), Visual Studio C++ Build Tools, Windows SDK, Git and CMake 3.28 or newer. Packaging requires Inno Setup 6 (use `-Iscc` for a custom compiler path) and downloads the pinned official VB-CABLE package.
 
 ```powershell
 cargo test --locked --manifest-path app/Cargo.toml

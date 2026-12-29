@@ -66,7 +66,15 @@ impl Audio {
 }
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.is_empty() {
+    #[cfg(windows)]
+    if args == ["--check-cable"] {
+        // Setup distinguishes a missing pair from a failed WASAPI scan.
+        if graph::cable_status()?.outgoing.is_none() {
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
+    if args.is_empty() || (cfg!(windows) && args == ["--start"]) {
         #[cfg(feature = "desktop")]
         return desktop::run();
         #[cfg(not(feature = "desktop"))]

@@ -32,6 +32,16 @@ jobs:
         run: cargo build --locked --release --bin denoise-tray
       - name: Package and smoke-test the Windows zip
         run: powershell -NoProfile -ExecutionPolicy Bypass -File package-windows.ps1
+      - name: Install and uninstall the app without launching the driver
+        run: |
+          $setup = Get-Item target/package-windows/*-Setup.exe
+          $dir = Join-Path $env:RUNNER_TEMP 'Denoise test'
+          $install = Start-Process $setup.FullName -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Setup failed" }
+          $exe = Join-Path $dir 'denoise-tray.exe'
+          if ((Get-FileHash $exe).Hash -ne (Get-FileHash target/release/denoise-tray.exe).Hash) { throw "Executable mismatch" }
+          $remove = Start-Process (Join-Path $dir 'unins000.exe') -ArgumentList '/VERYSILENT /NORESTART' -Wait -PassThru
+          if ($remove.ExitCode -ne 0 -or (Test-Path $exe)) { throw "Uninstall failed" }
       - uses: actions/upload-artifact@v4
         with:
           name: denoise-tray-windows-x86_64

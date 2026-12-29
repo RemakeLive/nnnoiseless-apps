@@ -772,6 +772,8 @@ pub fn run() -> Result<()> {
     #[cfg(windows)]
     let mut cable_prompted = false;
     #[cfg(windows)]
+    let mut start_requested = std::env::args().nth(1).as_deref() == Some("--start");
+    #[cfg(windows)]
     let mut last_cables = graph::CableStatus::default();
     let poll = Duration::from_millis(50);
     let mut next_poll = Instant::now() + poll;
@@ -798,6 +800,10 @@ pub fn run() -> Result<()> {
                         show_cable_rows(&mut rows, &last_cables);
                         cable_ready = last_cables.outgoing.is_some();
                         apply_label.set_label(tr(if cable_ready { "apply" } else { "no_cable" }));
+                        if start_requested && cable_ready && config.has_mic() {
+                            toggle.set_value(true);
+                            start_requested = false;
+                        }
                         if !cable_ready && !cable_prompted {
                             cable_prompted = true;
                             let _ = tabs.set_value(&devices);

@@ -12,38 +12,11 @@ $ErrorActionPreference = "Stop"
 $CablePage = "https://vb-audio.com/Cable/"
 $SourceDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
-function Get-AudioEndpoints {
-    $endpoints = @()
-    foreach ($flow in @("Render", "Capture")) {
-        $root = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\$flow"
-        if (-not (Test-Path $root)) { continue }
-        Get-ChildItem $root | ForEach-Object {
-            $propsPath = Join-Path $_.PSPath "Properties"
-            $props = Get-ItemProperty $propsPath -ErrorAction SilentlyContinue
-            $state = (Get-ItemProperty $_.PSPath -ErrorAction SilentlyContinue).DeviceState
-            $endpoints += [pscustomobject]@{
-                Flow = $flow
-                State = $state
-                Name = [string]$props."{a45c254e-df1c-4efd-8020-67d146a850e0},2"
-                Interface = [string]$props."{b3f8fa53-0004-438e-9003-51a46e139bfc},6"
-            }
-        }
-    }
-    $endpoints
-}
-
 function Test-VirtualCable {
-    $endpoints = Get-AudioEndpoints
-    $active = $endpoints | Where-Object { $_.State -eq 1 }
-    $text = ($active | ForEach-Object { "$($_.Name) $($_.Interface)" }) -join "`n"
-    $vb = $text -match "VB-Audio|CABLE Input|CABLE Output"
-    $steam = $text -match "Steam Streaming Microphone"
-    [pscustomobject]@{
-        Ready = [bool]($vb -or $steam)
-        VbCable = [bool]$vb
-        Steam = [bool]$steam
-        Endpoints = $active
-    }
+    $probe = Start-Process -FilePath (Join-Path $InstallDir "denoise-tray.exe") -ArgumentList "--check-cable" -Wait -PassThru
+    if ($probe.ExitCode -eq 2) { return $false }
+    if ($probe.ExitCode -ne 0) { throw "Cannot check Windows audio devices ($($probe.ExitCode))." }
+    return $true
 }
 
 function Write-Step([string]$Message) {
@@ -90,13 +63,8 @@ if (-not $SkipShortcut) {
     Write-Step "Start Menu shortcut: $shortcutPath"
 }
 
-$cable = Test-VirtualCable
-if ($cable.Ready) {
-    if ($cable.VbCable) {
-        Write-Step "VB-Cable is installed. In your call app select CABLE Output as the microphone."
-    } else {
-        Write-Step "Steam Streaming Microphone is installed and can be used as the virtual cable."
-    }
+if (-not $SkipDriverPrompt -and (Test-VirtualCable)) {
+    Write-Step "Select the virtual microphone shown on Devices in your call app."
 } elseif (-not $SkipDriverPrompt) {
     Write-Step ""
     Write-Step "Windows needs one virtual audio cable so calls can use the denoised microphone."
@@ -108,8 +76,7 @@ if ($cable.Ready) {
     Write-Step "4. Return here and press Enter."
     Start-Process $CablePage
     [void](Read-Host "Press Enter after VB-Cable is installed")
-    $cable = Test-VirtualCable
-    if ($cable.Ready) {
+    if (Test-VirtualCable) {
         Write-Step "Virtual cable detected."
     } else {
         Write-Step "The cable is not visible yet. Reboot if Setup requested it, then start Denoised Microphone and press Refresh devices."

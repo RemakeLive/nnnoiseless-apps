@@ -56,7 +56,10 @@ fn vb_pair(name: &str) -> Option<Pair> {
     if name.contains("cable-a") || name.contains("cable a") || name.contains("vb-audio cable a") {
         return Some(Pair::VbCableA);
     }
-    if vb || name.starts_with("cable input") || name.starts_with("cable output") {
+    if (vb && name.contains("cable"))
+        || name.starts_with("cable input")
+        || name.starts_with("cable output")
+    {
         return Some(Pair::VbCable);
     }
     None
@@ -214,6 +217,10 @@ mod tests {
             pick_incoming(&ends, Some(Pair::VbCable)),
             Some(Pair::SteamSpeakers)
         );
+        assert_eq!(pick_outgoing(&ends[1..3]), None);
+        assert_eq!(pick_outgoing(&ends[..1]), None);
+        let mixer = classify(Some("VB-Audio Voicemeeter VAIO"), "Aux", true);
+        assert_eq!(mixer, None);
         let one_cable = &ends[..2];
         assert_eq!(pick_outgoing(one_cable), Some(Pair::VbCable));
         assert_eq!(pick_incoming(one_cable, Some(Pair::VbCable)), None);
