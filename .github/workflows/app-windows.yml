@@ -12,6 +12,8 @@ jobs:
   windows-msvc:
     runs-on: windows-2022
     timeout-minutes: 40
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static"
     defaults:
       run:
         working-directory: app

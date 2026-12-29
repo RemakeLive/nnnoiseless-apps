@@ -19,7 +19,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [CustomMessages]
-en.Cable=If you need a virtual microphone, approve VB-Audio's installer and click Install Driver. Restart Windows afterwards. VB-CABLE is donationware. Contributions are welcome at www.vb-cable.com.
+en.Cable=If you need a virtual microphone, approve VB-Audio's installer and click Install Driver. Restart Windows afterwards. Filtering starts at the next sign-in. VB-CABLE is donationware. Contributions are welcome at www.vb-cable.com.
 es.Cable=Si necesitas un micrÃ³fono virtual, acepta el instalador de VB-Audio y pulsa Install Driver. DespuÃ©s reinicia Windows. VB-CABLE de VB-Audio se financia con donaciones. Puedes colaborar en www.vb-cable.com.
 en.StartMic=Open Denoised Microphone and start filtering my microphone
 es.StartMic=Abrir Denoised Microphone y empezar a filtrar mi micrÃ³fono
@@ -80,13 +80,14 @@ begin
                ewWaitUntilTerminated, ExitCode) then
   begin
     InstalledDriver := DriverPresent;
-    Ready := (Probe = 0) and not InstalledDriver;
+    if not InstalledDriver then Ready := Probe = 0;
   end;
 end;
 
 procedure CurPageChanged(Page: Integer);
 begin
-  if Page <> wpFinished then exit;
+  if (Page <> wpFinished) or WizardSilent then exit;
+  WizardForm.FinishedLabel.AutoSize := True;
   if InstalledDriver then
   begin
     if RegWriteStringValue(HKCU, 'Software\Microsoft\Windows\CurrentVersion\RunOnce',

@@ -57,6 +57,9 @@ try {
         if (-not (Test-Path $outputWav)) { throw "offline $model wrote no output" }
     }
 
+    $probe = Start-Process -FilePath (Join-Path $unpacked "denoise-tray.exe") -ArgumentList "--check-cable" -Wait -PassThru
+    if ($probe.ExitCode -notin @(0, 2)) { throw "WASAPI probe failed with $($probe.ExitCode)" }
+
     $setup = Start-Process -FilePath "powershell.exe" `
         -ArgumentList @(
             "-NoProfile", "-ExecutionPolicy", "Bypass",

@@ -23,6 +23,7 @@ The app supports one fixed cable per direction. Stop and start processing to app
 Build from the repository root with stable Rust (x64 MSVC), Visual Studio C++ Build Tools, Windows SDK, Git and CMake 3.28 or newer. Packaging requires Inno Setup 6 (use `-Iscc` for a custom compiler path) and downloads the pinned official VB-CABLE package.
 
 ```powershell
+$env:RUSTFLAGS = "-C target-feature=+crt-static"
 cargo test --locked --manifest-path app/Cargo.toml
 cargo build --release --locked --manifest-path app/Cargo.toml
 powershell -File app\package-windows.ps1
