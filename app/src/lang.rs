@@ -42,6 +42,31 @@ pub fn tr(key: &'static str) -> &'static str {
         "aec" => ("Cancelar eco del PC", "Cancel PC echo"),
         "aec_ref" => ("Referencia", "Reference"),
         "monitor_source" => ("Monitor:", "Monitor:"),
+        #[cfg(windows)]
+        "cable_missing" => (
+            "Activa ambos extremos de audio de este cable en Windows",
+            "Enable both audio endpoints of this cable in Windows",
+        ),
+        #[cfg(windows)]
+        "cable_loop" => (
+            "Elige un dispositivo físico para evitar realimentación.",
+            "Select a physical device to avoid feedback.",
+        ),
+        #[cfg(windows)]
+        "no_cable" => (
+            "Instala VB-Cable, pulsa Actualizar lista y elige el micro virtual en la llamada.",
+            "Install VB-Cable, press Refresh devices, then pick the virtual mic in the call.",
+        ),
+        #[cfg(windows)]
+        "setup_cable" => ("Instalar cable de audio", "Install audio cable"),
+        #[cfg(windows)]
+        "setup_later" => ("Más tarde", "Later"),
+        #[cfg(windows)]
+        "apply" => (
+            "Elige en la llamada el micrófono virtual que aparece en Dispositivos.",
+            "In the call app, select the virtual microphone shown on Devices.",
+        ),
+        #[cfg(not(windows))]
         "apply" => (
             "Los cambios se aplican al iniciar el audio.",
             "Changes apply when you start audio.",

@@ -1,5 +1,39 @@
 # denoise-tray
 
+## Windows x64
+
+### Install and use
+
+1. Run **denoise-tray-v*-windows-x86_64-Setup.exe** and click **Install**. Setup uses an existing complete VB-CABLE or Steam Streaming Microphone pair when available.
+2. If prompted, approve the included VB-Audio installer, click **Install Driver**, finish setup and restart Windows. The app opens once at sign-in and starts filtering when the cable is ready. With an existing cable, leave the start option checked on the last page.
+3. In your call app choose the microphone shown on **Devices** (usually **CABLE Output**). Keep your physical microphone and speakers as Windows defaults.
+
+[VB-CABLE](https://www.vb-cable.com) by VB-Audio is donationware. All contributions are welcome. [Licensing and distribution](https://vb-audio.com/Services/licensing.htm). Uninstalling the app leaves the shared driver installed.
+
+If the cable is disabled, enable both ends in Windows Sound settings, then press **Refresh devices**. The optional portable ZIP still uses manual driver installation. Silent Setup installs only the app.
+
+One VB-Cable is enough for outgoing denoised speech. Incoming call audio needs a second cable: VB-Cable A+B or Steam Streaming Speakers. Enable the output row, choose headphones under **Monitor on**, restart processing, and select that second playback device in the call app. **Off** processes the audio silently.
+
+**Cancel PC echo** captures the selected playback device as a WASAPI loopback reference. If loopback cannot open, the microphone continues without cancellation.
+
+The app supports one fixed cable per direction. Stop and start processing to apply routing changes. Cable endpoints stay hidden from the physical device lists. Settings and WASAPI endpoint IDs are stored in `%APPDATA%\denoise-tray.conf`. If an enabled route cannot open or a device disconnects, processing stops. Disable the affected row or reconnect the device and start again.
+
+### Build and package
+
+Build from the repository root with stable Rust (x64 MSVC), Visual Studio C++ Build Tools, Windows SDK, Git and CMake 3.28 or newer. Packaging requires Inno Setup 6 (use `-Iscc` for a custom compiler path) and downloads the pinned official VB-CABLE package.
+
+```powershell
+$env:RUSTFLAGS = "-C target-feature=+crt-static"
+cargo test --locked --manifest-path app/Cargo.toml
+cargo build --release --locked --manifest-path app/Cargo.toml
+powershell -File app\package-windows.ps1
+.\app\target\release\denoise-tray.exe
+```
+
+The offline WAV command works without a virtual cable. The live `--test` command requires Linux and PipeWire.
+
+## Linux with PipeWire
+
 Linux noise suppression for calls on a PipeWire desktop. Choose a microphone and model on **General**, then press **Start**. The button and tray icon turn green while running. The first microphone is enabled on first launch. Switch from English to Spanish in **Settings**.
 
 **Devices** manages up to six virtual devices. Names become PipeWire node descriptions. Multiple virtual microphones broadcast the same denoised input. Each virtual output processes call audio independently. Device edits take effect on the next start. **Refresh devices** rescans PipeWire in the background and preserves saved selections, including disconnected hardware.

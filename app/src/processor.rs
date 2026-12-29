@@ -1,7 +1,8 @@
 //! Keep model inference off the PipeWire loop. Each independent stream owns
 //! one model and one worker. Only a fixed pool of buffers crosses the channels.
 use crate::{
-    devices::{Fade, Feedback},
+    audio::Feedback,
+    devices::Fade,
     dsp::{Pipeline, LOOKAHEAD},
     lang::tr,
 };

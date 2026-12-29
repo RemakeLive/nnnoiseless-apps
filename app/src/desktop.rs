@@ -1,5 +1,5 @@
 use crate::{
-    devices::{Feedback, Node, Stop, MAX_GAIN_DB},
+    audio::{self, Feedback, Node, Stop, MAX_GAIN_DB},
     dsp::MODELS,
     graph,
     lang::{self, tr},
@@ -58,6 +58,9 @@ fn icon(active: bool) -> Result<Icon> {
 }
 
 fn config_path() -> Option<PathBuf> {
+    #[cfg(windows)]
+    let base = PathBuf::from(std::env::var_os("APPDATA")?);
+    #[cfg(not(windows))]
     let base = std::env::var_os("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))?;
@@ -241,7 +244,7 @@ impl Config {
     fn has_mic(&self) -> bool {
         self.slots.iter().any(|s| s.enabled && !s.sink)
     }
-    fn devices(&self) -> Vec<graph::VirtualDevice> {
+    fn devices(&self) -> Vec<audio::VirtualDevice> {
         let mut devices = Vec::new();
         for (i, slot) in self.slots.iter().enumerate() {
             if !slot.enabled {
@@ -254,15 +257,15 @@ impl Config {
             };
             let kind = if slot.sink {
                 let monitor = match slot.monitor.as_str() {
-                    "" => graph::MonitorTarget::Off,
-                    DEFAULT_MONITOR => graph::MonitorTarget::SystemDefault,
-                    name => graph::MonitorTarget::Device(name.to_owned()),
+                    "" => audio::MonitorTarget::Off,
+                    DEFAULT_MONITOR => audio::MonitorTarget::SystemDefault,
+                    name => audio::MonitorTarget::Device(name.to_owned()),
                 };
-                graph::Kind::Sink(monitor)
+                audio::Kind::Sink(monitor)
             } else {
-                graph::Kind::Mic
+                audio::Kind::Mic
             };
-            devices.push(graph::VirtualDevice {
+            devices.push(audio::VirtualDevice {
                 slot: i + 1,
                 name,
                 kind,
@@ -358,6 +361,23 @@ fn selector(
     let mut choice = Choice::new(x, y, w, 30, label);
     populate(&mut choice, first, list, saved);
     choice
+}
+
+#[cfg(windows)]
+fn open_cable_setup() {
+    let _ = std::process::Command::new("explorer")
+        .arg(crate::cables::VB_CABLE_URL)
+        .spawn();
+}
+
+#[cfg(windows)]
+fn show_cable_rows(rows: &mut [Row; 6], status: &graph::CableStatus) {
+    rows[0]
+        .name
+        .set_value(status.outgoing.as_deref().unwrap_or(tr("unavailable")));
+    rows[1]
+        .name
+        .set_value(status.incoming.as_deref().unwrap_or(tr("unavailable")));
 }
 
 fn populate(choice: &mut Choice, first: &str, list: &DeviceList, saved: &str) {
@@ -516,11 +536,22 @@ pub fn run() -> Result<()> {
     lang::set_english(config.english);
     let _app = app::App::default();
     let defaults = [Color::Background, Color::Background2, Color::Foreground].map(|c| c.to_rgb());
+    #[cfg(windows)]
+    for (index, slot) in config.slots.iter_mut().enumerate() {
+        slot.enabled &= index < 2;
+        slot.sink = index == 1;
+        if index >= 2 {
+            slot.name.clear();
+        }
+    }
     let mut nodes = Vec::new();
     let mut inputs = device_list(&nodes, true, &config);
     let mut outputs = device_list(&nodes, false, &config);
     let mut references = reference_list(&outputs, &config.aec_ref);
     let mut window = Window::new(200, 200, 720, 456, tr("title"));
+    #[cfg(windows)]
+    let mut tabs = Tabs::new(12, 12, 696, 432, "");
+    #[cfg(not(windows))]
     let tabs = Tabs::new(12, 12, 696, 432, "");
     let mut general = Group::new(12, 44, 696, 400, tr("general"));
     let (changed, edits) = app::channel::<()>();
@@ -619,6 +650,19 @@ pub fn run() -> Result<()> {
         if !slot.sink {
             monitor.deactivate();
         }
+        #[cfg(windows)]
+        {
+            name.set_readonly(true);
+            name.set_text_size(13);
+            kind.deactivate();
+            if i >= 2 {
+                activity.hide();
+                enabled.hide();
+                name.hide();
+                kind.hide();
+                monitor.hide();
+            }
+        }
         enabled.emit(changed, ());
         name.set_trigger(CallbackTrigger::Changed);
         name.emit(changed, ());
@@ -632,9 +676,19 @@ pub fn run() -> Result<()> {
             monitor,
         }
     });
+    #[cfg(windows)]
+    let mut apply_label = Frame::new(24, 348, 668, 28, tr("apply"));
+    #[cfg(not(windows))]
     let mut apply_label = Frame::new(24, 332, 490, 30, tr("apply"));
     apply_label.set_align(Align::Inside | Align::Left);
+    #[cfg(windows)]
+    let mut refresh = Button::new(520, 384, 172, 30, tr("refresh"));
+    #[cfg(not(windows))]
     let mut refresh = Button::new(520, 332, 172, 30, tr("refresh"));
+    #[cfg(windows)]
+    let mut setup = Button::new(24, 384, 280, 30, tr("setup_cable"));
+    #[cfg(windows)]
+    setup.set_callback(|_| open_cable_setup());
     // Registry synchronization can take seconds on a stalled server. Keep
     // editing and audio controls available while discovery runs.
     let (found, scans) = std::sync::mpsc::channel();
@@ -642,7 +696,11 @@ pub fn run() -> Result<()> {
         button.deactivate();
         let found = found.clone();
         thread::spawn(move || {
-            let _ = found.send(crate::devices::enumerate());
+            #[cfg(windows)]
+            let result = graph::enumerate().map(|nodes| (nodes, graph::cable_status().ok()));
+            #[cfg(not(windows))]
+            let result = graph::enumerate();
+            let _ = found.send(result);
         });
     });
     refresh.do_callback();
@@ -673,6 +731,8 @@ pub fn run() -> Result<()> {
     theme.emit(changed, ());
     let mut show_all = CheckButton::new(220, 216, 340, 30, tr("show_all_devices"));
     show_all.set_value(config.show_all_devices);
+    #[cfg(windows)]
+    show_all.hide();
     show_all.emit(changed, ());
     settings.end();
     tabs.end();
@@ -707,6 +767,14 @@ pub fn run() -> Result<()> {
     let mut limited_until = Instant::now();
     let mut overload_until = Instant::now();
     let mut save_at = None;
+    #[cfg(windows)]
+    let mut cable_ready = false;
+    #[cfg(windows)]
+    let mut cable_prompted = false;
+    #[cfg(windows)]
+    let mut start_requested = std::env::args().nth(1).as_deref() == Some("--start");
+    #[cfg(windows)]
+    let mut last_cables = graph::CableStatus::default();
     let poll = Duration::from_millis(50);
     let mut next_poll = Instant::now() + poll;
     loop {
@@ -724,6 +792,35 @@ pub fn run() -> Result<()> {
         if let Ok(result) = scans.try_recv() {
             refresh.activate();
             match result {
+                #[cfg(windows)]
+                Ok((updated, status)) => {
+                    nodes = updated;
+                    if let Some(status) = status {
+                        last_cables = status;
+                        show_cable_rows(&mut rows, &last_cables);
+                        cable_ready = last_cables.outgoing.is_some();
+                        apply_label.set_label(tr(if cable_ready { "apply" } else { "no_cable" }));
+                        if start_requested && cable_ready && config.has_mic() {
+                            toggle.set_value(true);
+                            start_requested = false;
+                        }
+                        if !cable_ready && !cable_prompted {
+                            cable_prompted = true;
+                            let _ = tabs.set_value(&devices);
+                            if fltk::dialog::choice2_default(
+                                tr("no_cable"),
+                                tr("setup_later"),
+                                tr("setup_cable"),
+                                "",
+                            ) == Some(1)
+                            {
+                                open_cable_setup();
+                            }
+                        }
+                    }
+                    rebuild = true;
+                }
+                #[cfg(not(windows))]
                 Ok(updated) => {
                     nodes = updated;
                     rebuild = true;
@@ -787,6 +884,14 @@ pub fn run() -> Result<()> {
                 monitor_label.set_label(tr("monitor"));
                 apply_label.set_label(tr("apply"));
                 refresh.set_label(tr("refresh"));
+                #[cfg(windows)]
+                {
+                    setup.set_label(tr("setup_cable"));
+                    show_cable_rows(&mut rows, &last_cables);
+                    if !cable_ready {
+                        apply_label.set_label(tr("no_cable"));
+                    }
+                }
                 language.set_label(tr("language"));
                 theme.set_label(tr("theme"));
                 show_all.set_label(tr("show_all_devices"));
@@ -1135,7 +1240,7 @@ mod tests {
         let outputs = device_list(&[], false, &config);
         assert_eq!(outputs.keys, [DEFAULT_MONITOR, "sink.old"]);
         assert!(
-            matches!(&config.devices()[0].kind,graph::Kind::Sink(graph::MonitorTarget::Device(name)) if name=="sink.old")
+            matches!(&config.devices()[0].kind,audio::Kind::Sink(audio::MonitorTarget::Device(name)) if name=="sink.old")
         );
     }
 
@@ -1174,7 +1279,7 @@ mod tests {
         assert_eq!(devices[0].slot, 6);
         assert!(matches!(
             devices[0].kind,
-            graph::Kind::Sink(graph::MonitorTarget::SystemDefault)
+            audio::Kind::Sink(audio::MonitorTarget::SystemDefault)
         ));
         config.slots[2].enabled = true;
         assert!(config.has_mic());

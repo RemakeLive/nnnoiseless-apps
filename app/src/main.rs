@@ -1,10 +1,21 @@
+#![cfg_attr(
+    all(windows, feature = "desktop", not(debug_assertions)),
+    windows_subsystem = "windows"
+)]
+
 mod aec;
+mod audio;
+#[cfg(any(windows, test))]
+mod cables;
 #[cfg(feature = "desktop")]
 mod desktop;
+#[cfg(target_os = "linux")]
 mod devices;
 mod dsp;
+#[cfg_attr(windows, path = "windows.rs")]
 mod graph;
 mod lang;
+#[cfg(target_os = "linux")]
 mod processor;
 use anyhow::{ensure, Result};
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
@@ -55,7 +66,15 @@ impl Audio {
 }
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    if args.is_empty() {
+    #[cfg(windows)]
+    if args == ["--check-cable"] {
+        // Setup distinguishes a missing pair from a failed WASAPI scan.
+        if graph::cable_status()?.outgoing.is_none() {
+            std::process::exit(2);
+        }
+        return Ok(());
+    }
+    if args.is_empty() || (cfg!(windows) && args == ["--start"]) {
         #[cfg(feature = "desktop")]
         return desktop::run();
         #[cfg(not(feature = "desktop"))]
@@ -71,6 +90,9 @@ fn main() -> Result<()> {
     let mut pipeline = dsp::Pipeline::new(model, input.rate)?;
     let start = Instant::now();
     let mut samples = if args[0] == "--test" {
+        #[cfg(windows)]
+        anyhow::bail!("--test requires PipeWire on Linux. Use --offline on Windows.");
+        #[cfg(target_os = "linux")]
         graph::test(input, pipeline, model)?
     } else {
         let mut out = Vec::with_capacity(length);

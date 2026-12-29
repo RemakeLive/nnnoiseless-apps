@@ -1,0 +1,52 @@
+name: Windows tray app
+
+on:
+  pull_request:
+    paths: ["app/**", ".github/workflows/app-windows.yml"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows-msvc:
+    runs-on: windows-2022
+    timeout-minutes: 40
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static"
+    defaults:
+      run:
+        working-directory: app
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Check formatting
+        run: cargo fmt --all --check
+      - name: Lint
+        run: cargo clippy --locked --release --all-targets -- -D warnings
+      - name: Run tests without audio hardware
+        run: cargo test --locked --release
+      - name: Build the x64 desktop executable
+        run: cargo build --locked --release --bin denoise-tray
+      - name: Package and smoke-test the Windows zip
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File package-windows.ps1
+      - name: Install and uninstall the app without launching the driver
+        run: |
+          $setup = Get-Item target/package-windows/*-Setup.exe
+          $dir = Join-Path $env:RUNNER_TEMP 'Denoise test'
+          $install = Start-Process $setup.FullName -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=`"$dir`"" -Wait -PassThru
+          if ($install.ExitCode -ne 0) { throw "Setup failed" }
+          $exe = Join-Path $dir 'denoise-tray.exe'
+          if ((Get-FileHash $exe).Hash -ne (Get-FileHash target/release/denoise-tray.exe).Hash) { throw "Executable mismatch" }
+          $remove = Start-Process (Join-Path $dir 'unins000.exe') -ArgumentList '/VERYSILENT /NORESTART' -Wait -PassThru
+          if ($remove.ExitCode -ne 0 -or (Test-Path $exe)) { throw "Uninstall failed" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: denoise-tray-windows-x86_64
+          path: app/target/package-windows/*
+          if-no-files-found: error
+          retention-days: 14
