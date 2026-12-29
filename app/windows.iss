@@ -20,15 +20,15 @@ Name: "es"; MessagesFile: "compiler:Languages\Spanish.isl"
 
 [CustomMessages]
 en.Cable=If you need a virtual microphone, approve VB-Audio's installer and click Install Driver. Restart Windows afterwards. Filtering starts at the next sign-in. VB-CABLE is donationware. Contributions are welcome at www.vb-cable.com.
-es.Cable=Si necesitas un micrÃ³fono virtual, acepta el instalador de VB-Audio y pulsa Install Driver. DespuÃ©s reinicia Windows. VB-CABLE de VB-Audio se financia con donaciones. Puedes colaborar en www.vb-cable.com.
+es.Cable=Si necesitas un micrófono virtual, acepta el instalador de VB-Audio y pulsa Install Driver. Reinicia Windows. El filtro se activará al iniciar sesión. VB-CABLE de VB-Audio se financia con donaciones. Puedes colaborar en www.vb-cable.com.
 en.StartMic=Open Denoised Microphone and start filtering my microphone
-es.StartMic=Abrir Denoised Microphone y empezar a filtrar mi micrÃ³fono
+es.StartMic=Abrir Denoised Microphone y empezar a filtrar mi micrófono
 en.Call=In your call app, choose the microphone shown under Devices (usually CABLE Output).
-es.Call=En tu aplicaciÃ³n de llamadas, elige el micrÃ³fono de Dispositivos (normalmente CABLE Output).
+es.Call=En tu aplicación de llamadas, elige el micrófono de Dispositivos (normalmente CABLE Output).
 en.Reboot=Restart Windows to finish installing VB-CABLE. Denoised Microphone will open at your next sign-in.
-es.Reboot=Reinicia Windows para terminar de instalar VB-CABLE. Denoised Microphone se abrirÃ¡ al iniciar sesiÃ³n.
+es.Reboot=Reinicia Windows para terminar de instalar VB-CABLE. Denoised Microphone se abrirá al iniciar sesión.
 en.Missing=The virtual microphone is unavailable. Enable both cable devices in Windows or run Setup again.
-es.Missing=El micrÃ³fono virtual no estÃ¡ disponible. Activa ambos extremos del cable en Windows o vuelve a ejecutar el instalador.
+es.Missing=El micrófono virtual no está disponible. Activa ambos extremos del cable en Windows o vuelve a ejecutar el instalador.
 
 [Files]
 Source: "{#Stage}\*"; Excludes: "Install.cmd,setup-windows.ps1"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion
@@ -47,6 +47,12 @@ var
 function CanStart: Boolean;
 begin
   Result := Ready;
+end;
+
+procedure InitializeWizard;
+begin
+  WizardForm.ReadyMemo.ScrollBars := ssVertical;
+  WizardForm.ReadyMemo.WordWrap := True;
 end;
 
 function UpdateReadyMemo(Space, NewLine, UserInfo, DirInfo, TypeInfo, ComponentsInfo, GroupInfo, TasksInfo: String): String;

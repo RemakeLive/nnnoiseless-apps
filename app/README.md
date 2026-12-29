@@ -4,7 +4,7 @@
 
 ### Install and use
 
-1. Run **denoise-tray-v…-windows-x86_64-Setup.exe** and click **Install**. Setup uses an existing complete VB-CABLE or Steam Streaming Microphone pair when available.
+1. Run **denoise-tray-v*-windows-x86_64-Setup.exe** and click **Install**. Setup uses an existing complete VB-CABLE or Steam Streaming Microphone pair when available.
 2. If prompted, approve the included VB-Audio installer, click **Install Driver**, finish setup and restart Windows. The app opens once at sign-in and starts filtering when the cable is ready. With an existing cable, leave the start option checked on the last page.
 3. In your call app choose the microphone shown on **Devices** (usually **CABLE Output**). Keep your physical microphone and speakers as Windows defaults.
 
