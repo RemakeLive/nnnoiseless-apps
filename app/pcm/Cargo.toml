@@ -1,0 +1,10 @@
+[package]
+name = "nnnoiseless-pcm"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[dependencies]
+anyhow = "1"
+nnnoiseless = { version = "0.2.0", git = "https://github.com/RemakeLive/nnnoiseless.git", rev = "20d949d6ea34a265ed72dc2f0b03970623849e4b", default-features = false, features = ["engine"] }

@@ -1,0 +1,16 @@
+{
+  "api_version": 1,
+  "id": "noiseless",
+  "name": "Noiseless",
+  "version": "0.1.0",
+  "author": "RemakeLive",
+  "license": "MIT",
+  "source": "https://github.com/RemakeLive/nnnoiseless-apps",
+  "kind": "plugin",
+  "capabilities": ["audio_settings"],
+  "actions": [
+    {"id":"show","label":"Noiseless · Supresión de ruido","surface":"panel"},
+    {"id":"rnnoise","label":"Usar RNNoise","surface":"panel"},
+    {"id":"off","label":"Desactivar supresión","surface":"panel"}
+  ]
+}
