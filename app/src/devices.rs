@@ -116,6 +116,7 @@ pub struct Node {
     pub label: String,
     pub input: bool,
     pub virtual_node: bool,
+    pub monitor: bool,
 }
 
 impl Node {
@@ -140,6 +141,7 @@ impl Node {
             label: label.into(),
             input,
             virtual_node: matches!(get("node.virtual"), Some("true" | "1")),
+            monitor: name.ends_with(".monitor") || matches!(get("device.class"), Some("monitor")),
         })
     }
 }
@@ -210,6 +212,19 @@ impl Routes {
                     (local, remote)
                 }
             })
+            .filter(|pair| !self.links.values().any(|linked| linked == pair))
+            .collect()
+    }
+
+    // Sink monitor ports are outputs on an Audio/Sink node.
+    fn monitor_ports(&self, stream: u32, sink: u32) -> Vec<(u32, u32)> {
+        let Some((&local, _)) = self.ports.iter().find(|&(_, &p)| p == (stream, true)) else {
+            return Vec::new();
+        };
+        self.ports
+            .iter()
+            .filter(|&(_, &p)| p == (sink, false))
+            .map(|(&remote, _)| (remote, local))
             .filter(|pair| !self.links.values().any(|linked| linked == pair))
             .collect()
     }
@@ -368,6 +383,14 @@ impl Session {
             return Vec::new();
         };
         self.routes.borrow().ports_for(stream, id, node.input)
+    }
+
+    pub fn monitor_ports(&self, stream: u32, target: &Weak<Node>) -> Vec<(u32, u32)> {
+        let nodes = self.nodes.borrow();
+        let Some((&id, _)) = nodes.iter().find(|(_, n)| target.ptr_eq(&Rc::downgrade(n))) else {
+            return Vec::new();
+        };
+        self.routes.borrow().monitor_ports(stream, id)
     }
 
     pub fn check_route(&self, stream: u32, direction: Direction) -> Result<usize> {
@@ -677,6 +700,7 @@ mod tests {
                 label: "Mic".into(),
                 input: true,
                 virtual_node: false,
+                monitor: false,
             })
         };
         let mut nodes = Nodes::from([(42, add())]);
@@ -711,6 +735,32 @@ mod tests {
         assert!(parse("Stream/Output/Audio", "player", "", "").is_none());
         assert!(parse("Audio/Source", "denoise-tray.mic1", "", "").is_none());
         assert!(parse("Audio/Source", "", "", "").is_none());
+        let monitor = parse(
+            "Audio/Source",
+            "alsa_output.pci.analog-stereo.monitor",
+            "Monitor of Built-in Audio",
+            "",
+        )
+        .unwrap();
+        assert!(monitor.input && monitor.monitor);
+        assert!(
+            !parse("Audio/Source", "alsa_input.usb", "Mic", "")
+                .unwrap()
+                .monitor
+        );
+    }
+
+    #[test]
+    fn monitor_ports_link_sink_outputs_into_the_capture_stream() {
+        let mut routes = Routes::default();
+        routes.ports.extend([
+            (10, (1, false)), // sink monitor / output
+            (11, (1, true)),  // sink playback input, unrelated
+            (20, (2, true)),  // our capture stream
+        ]);
+        assert_eq!(routes.monitor_ports(2, 1), [(10, 20)]);
+        routes.links.insert(30, (10, 20));
+        assert!(routes.monitor_ports(2, 1).is_empty());
     }
 
     fn format(rate: u32) -> AudioInfoRaw {

@@ -5,7 +5,7 @@ resolver = "2"
 
 [package]
 name = "denoise-tray"
-version = "0.5.0"
+version = "0.6.0"
 edition = "2021"
 license = "MIT"
 
@@ -15,6 +15,7 @@ nnnoiseless = { version = "0.2.0", git = "https://github.com/RemakeLive/nnnoisel
 anyhow = "1"
 hound = "3.5"
 pipewire = { version = "0.10.1", features = ["v0_3_49"] }
+sonora = "0.3.0"
 
 fltk = { version = "1.5", optional = true }
 tray-icon = { version = "0.28", default-features = false, features = ["ksni"], optional = true }

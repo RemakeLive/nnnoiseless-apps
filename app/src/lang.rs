@@ -39,6 +39,9 @@ pub fn tr(key: &'static str) -> &'static str {
         "name" => ("Nombre", "Name"),
         "kind" => ("Tipo", "Type"),
         "monitor" => ("Escuchar en", "Monitor on"),
+        "aec" => ("Cancelar eco del PC", "Cancel PC echo"),
+        "aec_ref" => ("Referencia", "Reference"),
+        "monitor_source" => ("Monitor:", "Monitor:"),
         "apply" => (
             "Los cambios se aplican al iniciar el audio.",
             "Changes apply when you start audio.",
@@ -68,6 +71,10 @@ pub fn tr(key: &'static str) -> &'static str {
         ),
         "no_output" => ("No hay salida disponible.", "No output is available."),
         "audio" => ("Error de audio", "Audio error"),
+        "aec_error" => (
+            "No se pudo capturar la referencia de reproducción. El micrófono sigue sin cancelación de eco.",
+            "Could not capture the playback reference. The microphone continues without echo cancellation.",
+        ),
         "disconnect" => (
             "¿Se desconectó el dispositivo?",
             "Was the device disconnected?",
