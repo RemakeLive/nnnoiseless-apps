@@ -1,6 +1,11 @@
 import { writeFile } from 'node:fs/promises';
 
-const stamp = seconds => new Date(Math.round(seconds * 1000)).toISOString().slice(11, 23).replace('.', ',');
+function stamp(seconds) {
+  const milliseconds = Math.round(seconds * 1000);
+  const hours = String(Math.floor(milliseconds / 3600000)).padStart(2, '0');
+  const rest = new Date(milliseconds).toISOString().slice(13, 23).replace('.', ',');
+  return hours + rest;
+}
 const iso = { en: 'eng', es: 'spa', 'pt-BR': 'por', fr: 'fra', it: 'ita', ja: 'jpn', zh: 'zho', hi: 'hin', de: 'deu' };
 
 export function srt(captions, duration, rate) {
