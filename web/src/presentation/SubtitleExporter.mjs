@@ -27,6 +27,6 @@ export function muxOptions(files, names, voice) {
     '-metadata:s:s:' + i, 'handler_name=' + names[code],
     '-disposition:s:' + i, code === voice ? 'default' : '0',
   ]);
-  return [...inputs, '-map', '0:v:0', '-map', '1:a:0', '-metadata:s:a:0', 'language=' + iso[voice],
+  return [...inputs, '-map', '0:v:0', '-map', '1:a:0', '-metadata:s:a:0', 'language=' + (iso[voice] ?? 'und'),
     ...maps, ...(files.length ? ['-c:s', 'mov_text'] : [])];
 }
